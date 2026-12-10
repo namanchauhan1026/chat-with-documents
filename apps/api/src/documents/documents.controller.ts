@@ -1,25 +1,43 @@
 import type { Request, Response } from 'express';
 import type { AuthenticatedLocals } from '../auth/auth.middleware.ts';
 import type { DocumentsService } from './documents.service.ts';
-import { fileParamsSchema, validatePdf } from './documents.validators.ts';
+import { documentParamsSchema, fileParamsSchema, validatePdf } from './documents.validators.ts';
 
 type DocumentResponse = Response<unknown, AuthenticatedLocals>;
 
+function readUploadedPdf(request: Request, response: DocumentResponse) {
+  if (!request.file) {
+    response.status(400).json({ error: 'invalid_upload' });
+    return;
+  }
+
+  const pdf = validatePdf(request.file);
+  if (!pdf) response.status(415).json({ error: 'invalid_pdf' });
+  return pdf;
+}
+
 export function createDocumentsController(documents: DocumentsService) {
   async function upload(request: Request, response: DocumentResponse) {
-    if (!request.file) {
-      response.status(400).json({ error: 'invalid_upload' });
-      return;
-    }
-
-    const pdf = validatePdf(request.file);
-    if (!pdf) {
-      response.status(415).json({ error: 'invalid_pdf' });
-      return;
-    }
-
+    const pdf = readUploadedPdf(request, response);
+    if (!pdf) return;
     const document = await documents.upload(response.locals.user.id, pdf);
     response.status(201).json({ document });
+  }
+
+  async function replace(request: Request, response: DocumentResponse) {
+    const params = documentParamsSchema.safeParse(request.params);
+    if (!params.success) {
+      response.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const pdf = readUploadedPdf(request, response);
+    if (!pdf) return;
+    const result = await documents.replace(response.locals.user.id, params.data.id, pdf.bytes);
+    if (result.error) {
+      response.status(result.error === 'not_found' ? 404 : 409).json({ error: result.error });
+      return;
+    }
+    response.status(201).json({ document: result.document });
   }
 
   async function list(_request: Request, response: DocumentResponse) {
@@ -47,5 +65,5 @@ export function createDocumentsController(documents: DocumentsService) {
     response.end(file.bytes);
   }
 
-  return { upload, list, download };
+  return { upload, replace, list, download };
 }

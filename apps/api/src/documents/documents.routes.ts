@@ -56,6 +56,7 @@ export function createDocumentsRouter(pool: Pool, auth: AuthMiddleware) {
   router.use(auth.requireUser);
   router.get('/', controller.list);
   router.post('/', auth.requireSameOrigin, limitUploads, readPdf, controller.upload);
+  router.post('/:id/versions', auth.requireSameOrigin, limitUploads, readPdf, controller.replace);
   router.get('/:id/versions/:versionId/file', controller.download);
 
   return router;

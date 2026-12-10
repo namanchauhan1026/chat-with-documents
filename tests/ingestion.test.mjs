@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { Pool } from 'pg';
+import { createChatService } from '../apps/api/src/chat/chat.service.ts';
+import { extractAnswer } from '../apps/api/src/chat/chat.evidence.ts';
 import { publishResult } from '../apps/worker/src/ingestion/jobs.model.ts';
 import { createPdf } from './fixtures/pdf.mjs';
 
@@ -30,12 +32,14 @@ async function signUp(email) {
   return { ...user, cookie: response.headers.get('set-cookie').split(';')[0] };
 }
 
-async function upload(user, bytes, title) {
+function submitPdf(user, bytes, title, path = 'documents') {
   const body = new FormData();
   body.append('file', new Blob([bytes], { type: 'application/pdf' }), title);
-  const response = await api('documents', {
-    method: 'POST', body, headers: { Origin: origin, Cookie: user.cookie },
-  });
+  return api(path, { method: 'POST', body, headers: { Origin: origin, Cookie: user.cookie } });
+}
+
+async function upload(user, bytes, title) {
+  const response = await submitPdf(user, bytes, title);
   assert.equal(response.status, 201);
   return (await response.json()).document;
 }
@@ -54,6 +58,46 @@ async function waitForStatus(user, id, status) {
     await delay(1_000);
   }
   assert.fail('Document did not reach a terminal status');
+}
+
+async function listDocument(user, id) {
+  const response = await api('documents', { headers: { Cookie: user.cookie } });
+  assert.equal(response.status, 200);
+  const { documents } = await response.json();
+  return documents.find((document) => document.id === id);
+}
+
+async function waitForDocument(user, id, matches) {
+  for (let attempt = 0; attempt < 230; attempt++) {
+    const document = await listDocument(user, id);
+    if (matches(document)) return document;
+    await delay(1_000);
+  }
+  assert.fail('Document did not reach the expected version state');
+}
+
+async function askRefundQuestion(user, documentId) {
+  const response = await api('chat', {
+    method: 'POST',
+    headers: { Origin: origin, Cookie: user.cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question: refundQuestion, documentId }),
+  });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+const refundQuestion = 'How long do customers have to request a refund?';
+
+async function captureClaim(admin, userId, versionId) {
+  for (let attempt = 0; attempt < 250; attempt++) {
+    const { rows } = await admin.query(`
+      SELECT id, user_id AS "userId", version_id AS "versionId", claim_token AS token, attempts AS attempt
+      FROM virallens.ingestion_jobs WHERE user_id = $1 AND version_id = $2 AND status = 'processing'
+    `, [userId, versionId]);
+    if (rows.length) return rows[0];
+    await delay(20);
+  }
+  assert.fail('Did not observe the original claim');
 }
 
 test('worker indexes PDFs, reports failures, and recovers expired claims', async (t) => {
@@ -151,4 +195,106 @@ test('worker indexes PDFs, reports failures, and recovers expired claims', async
     `, [user.id, job.id]);
     assert.deepEqual(rows, [{ attempts: 2, status: 'ready', claim_token: null, content: text, ordinal: 1 }]);
   });
+});
+
+test('replaces a PDF atomically and fences superseded worker claims', async (t) => {
+  const admin = poolFrom('TEST_DATABASE_ADMIN_URL');
+  const runtime = poolFrom('TEST_DATABASE_URL');
+  const worker = poolFrom('TEST_WORKER_DATABASE_URL');
+  const emails = [`replace-${randomUUID()}@example.test`, `replace-other-${randomUUID()}@example.test`];
+  t.after(async () => {
+    try {
+      await admin.query('DELETE FROM virallens.accounts WHERE email = ANY($1)', [emails]);
+    } finally {
+      await Promise.all([admin.end(), runtime.end(), worker.end()]);
+    }
+  });
+  const owner = await signUp(emails[0]);
+  const other = await signUp(emails[1]);
+  const oldQuote = 'Customers can request a refund within 30 days of purchase.';
+  const revisedQuote = 'Customers can request a refund within 60 days of purchase.';
+  const alternateQuote = 'Customers can request a refund within 90 days of purchase.';
+  const filler = Array.from({ length: 30 }, (_, index) => `Index appendix section ${index + 1} lists warehouse opening hours.`);
+  const originalBytes = createPdf([oldQuote, ...filler]);
+  const original = await upload(owner, originalBytes, 'Refund policy.pdf');
+  const oldClaim = await captureClaim(admin, owner.id, original.versionId);
+  await waitForStatus(owner, original.id, 'ready');
+  const replacementPath = `documents/${original.id}/versions`;
+  const oldFilePath = `${replacementPath}/${original.versionId}/file`;
+
+  assert.equal((await submitPdf(other, originalBytes, 'Private.pdf', replacementPath)).status, 404);
+  const duplicate = await submitPdf(owner, originalBytes, 'Renamed.pdf', replacementPath);
+  assert.equal(duplicate.status, 409);
+  assert.deepEqual(await duplicate.json(), { error: 'duplicate_pdf' });
+  const versionCount = await admin.query(
+    'SELECT count(*)::int AS count FROM virallens.document_versions WHERE user_id = $1 AND document_id = $2',
+    [owner.id, original.id],
+  );
+  assert.equal(versionCount.rows[0].count, 1);
+
+  const rejected = await submitPdf(owner, createPdf(['']), 'Blank.pdf', replacementPath);
+  assert.equal(rejected.status, 201);
+  const { document: pending } = await rejected.json();
+  assert.equal(pending.versionId, original.versionId);
+  assert.equal(pending.replacement.versionNumber, 2);
+  assert.equal(pending.replacement.status, 'queued');
+  assert.equal((await askRefundQuestion(owner, original.id)).segments[0].text, oldQuote);
+
+  const failed = await waitForDocument(owner, original.id, (document) => document.replacement?.status === 'failed');
+  assert.equal(failed.status, 'ready');
+  assert.equal(failed.replacement.parseReport.errorCode, 'textless_pdf');
+  assert.equal((await askRefundQuestion(owner, original.id)).segments[0].text, oldQuote);
+  assert.equal((await api(oldFilePath, { headers: { Cookie: owner.cookie } })).status, 200);
+
+  const { rows: [source] } = await admin.query(`
+    SELECT embedding::text FROM virallens.chunks
+    WHERE user_id = $1 AND version_id = $2 AND page_number = 1
+  `, [owner.id, original.versionId]);
+  let winner;
+  const slowChat = createChatService(runtime, {
+    embed: async () => JSON.parse(source.embedding),
+    generate: async (_question, evidence) => {
+      assert.equal(evidence[0].quote, oldQuote);
+      const quotes = [revisedQuote, alternateQuote];
+      const responses = await Promise.all(quotes.map((quote) =>
+        submitPdf(owner, createPdf([quote, ...filler]), 'Revised.pdf', replacementPath),
+      ));
+      const accepted = responses.findIndex(({ status }) => status === 201);
+      assert.ok(accepted >= 0);
+      const declined = responses[1 - accepted];
+      assert.equal(declined.status, 409);
+      assert.deepEqual(await declined.json(), { error: 'replacement_in_progress' });
+      const { document: queued } = await responses[accepted].json();
+      assert.equal(queued.versionId, original.versionId);
+      assert.equal(queued.replacement.versionNumber, 3);
+      winner = quotes[accepted];
+      await waitForDocument(owner, original.id, (document) => document.versionNumber === 3);
+      return extractAnswer(evidence);
+    },
+  });
+  const staleResponse = await slowChat(owner.id, { question: refundQuestion, documentId: original.id });
+  assert.deepEqual(staleResponse.answer, { status: 'not_found', reason: 'source_changed', segments: [] });
+
+  const active = await listDocument(owner, original.id);
+  assert.equal(active.replacement, null);
+  assert.equal(active.title, 'Refund policy.pdf');
+  const revised = await askRefundQuestion(owner, original.id);
+  assert.equal(revised.status, 'answered');
+  assert.equal(revised.segments[0].text, winner);
+  assert.equal(revised.segments[0].citations[0].versionNumber, 3);
+  assert.equal((await api(oldFilePath, { headers: { Cookie: owner.cookie } })).status, 404);
+  assert.equal((await api(`${replacementPath}/${active.versionId}/file`, { headers: { Cookie: other.cookie } })).status, 404);
+
+  const stale = await publishResult(worker, oldClaim, {
+    ok: true, report: { pageCount: 1 }, chunks: [{ pageNumber: 1, content: oldQuote, embedding: Array(384).fill(1) }],
+  });
+  assert.equal(stale, false);
+  for (const table of ['document_versions', 'document_files', 'chunks', 'ingestion_jobs']) {
+    const key = table === 'document_versions' ? 'id' : 'version_id';
+    const older = await admin.query(`
+      SELECT count(*)::int AS count FROM virallens.${table}
+      WHERE user_id = $1 AND ${key} = ANY($2)
+    `, [owner.id, [original.versionId, pending.replacement.versionId]]);
+    assert.equal(older.rows[0].count, 0, `retired ${table} should be purged`);
+  }
 });

@@ -137,6 +137,12 @@ The worker downloads the quantized [`Xenova/bge-small-en-v1.5`](https://huggingf
 
 Each ingestion job has a lease and up to three attempts. The parser runs in a separate process with a 256 MiB V8 old-space limit, a 30-second extraction deadline, and a 180-second embedding deadline. Docker caps the entire worker at 1 GiB. The document list refreshes while jobs are pending.
 
+## Replacing a PDF
+
+Choose **Replace PDF** on an existing document and upload the revised file. The document keeps its name and chat scope. The current PDF stays downloadable and searchable while the new version indexes, including when the replacement fails. Identical copies of the current or pending PDF are rejected, and one replacement can be pending per document.
+
+On success, the worker publishes the new version and removes superseded PDF bytes, chunks, and jobs in one transaction. The workspace hides answers that cite a replaced version after it refreshes the list.
+
 ## Verified answers
 
 Once a PDF is **Ready**, use **Ask your documents** to search all ready PDFs or select a single PDF. Each source shows the verified quote, document version, and page. **Open page** previews that page in the workspace. The question thread is kept in the current browser tab and clears on reload or sign-out.

@@ -4,6 +4,7 @@ export const maxPdfBytes = 25 * 1024 * 1024;
 const pdfSignature = Buffer.from('%PDF-');
 
 export const fileParamsSchema = z.object({ id: z.uuid(), versionId: z.uuid() });
+export const documentParamsSchema = z.object({ id: z.uuid() });
 
 const filenameSchema = z.string()
   .transform((name) => name.split(/[/\\]/).at(-1) ?? '')

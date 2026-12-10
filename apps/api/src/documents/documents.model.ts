@@ -1,17 +1,21 @@
 import type { PoolClient } from 'pg';
 
-export interface DocumentSummary {
+interface Document {
   id: string;
   title: string;
   createdAt: Date;
+}
+
+interface Version {
   versionId: string;
   versionNumber: number;
   status: 'queued' | 'processing' | 'ready' | 'failed';
   parseReport: unknown;
 }
 
-type Document = Pick<DocumentSummary, 'id' | 'title' | 'createdAt'>;
-type Version = Pick<DocumentSummary, 'versionId' | 'versionNumber' | 'status' | 'parseReport'>;
+export interface DocumentSummary extends Document, Version {
+  replacement: Version | null;
+}
 
 export async function insertDocument(client: PoolClient, userId: string, title: string) {
   const { rows } = await client.query<Document>(
@@ -21,12 +25,12 @@ export async function insertDocument(client: PoolClient, userId: string, title: 
   return rows[0];
 }
 
-export async function insertFirstVersion(client: PoolClient, userId: string, documentId: string, sha256: string) {
+export async function insertVersion(client: PoolClient, userId: string, documentId: string, versionNumber: number, sha256: string) {
   const { rows } = await client.query<Version>(
     `INSERT INTO virallens.document_versions (user_id, document_id, version_number, sha256)
-     VALUES ($1, $2, 1, $3)
+     VALUES ($1, $2, $3, $4)
      RETURNING id AS "versionId", version_number AS "versionNumber", status, parse_report AS "parseReport"`,
-    [userId, documentId, sha256],
+    [userId, documentId, versionNumber, sha256],
   );
   return rows[0];
 }
@@ -45,21 +49,48 @@ export async function enqueueIngestion(client: PoolClient, userId: string, versi
   );
 }
 
-export async function listDocuments(client: PoolClient, userId: string) {
+export async function lockDocument(client: PoolClient, id: string) {
+  const { rows } = await client.query<{ locked: boolean }>(
+    'SELECT virallens.lock_owned_document($1) AS locked', [id],
+  );
+  return rows[0].locked;
+}
+
+export async function getReplacementState(client: PoolClient, userId: string, documentId: string, hash: string) {
+  const { rows } = await client.query<{ latest: number; pending: boolean; duplicate: boolean }>(`
+    SELECT max(version_number)::integer AS latest,
+      bool_or(status IN ('queued', 'processing')) AS pending,
+      bool_or((is_active OR status IN ('queued', 'processing')) AND sha256 = $3) AS duplicate
+    FROM virallens.document_versions
+    WHERE user_id = $1 AND document_id = $2
+  `, [userId, documentId, hash]);
+  return rows[0];
+}
+
+export async function listDocuments(client: PoolClient, userId: string, documentId?: string) {
   const { rows } = await client.query<DocumentSummary>(
-    `SELECT d.id, d.title, d.created_at AS "createdAt", v.id AS "versionId",
-            v.version_number AS "versionNumber", v.status, v.parse_report AS "parseReport"
+    `SELECT d.id, d.title, d.created_at AS "createdAt", visible.id AS "versionId",
+            visible.version_number AS "versionNumber", visible.status, visible.parse_report AS "parseReport",
+            replacement.details AS replacement
      FROM virallens.documents AS d
      JOIN LATERAL (
        SELECT id, version_number, status, parse_report
        FROM virallens.document_versions
-       WHERE user_id = $1 AND document_id = d.id
+       WHERE user_id = d.user_id AND document_id = d.id
+       ORDER BY is_active DESC, version_number DESC
+       LIMIT 1
+     ) AS visible ON true
+     LEFT JOIN LATERAL (
+       SELECT jsonb_build_object('versionId', id, 'versionNumber', version_number,
+         'status', status, 'parseReport', parse_report) AS details
+       FROM virallens.document_versions
+       WHERE user_id = d.user_id AND document_id = d.id AND version_number > visible.version_number
        ORDER BY version_number DESC
        LIMIT 1
-     ) AS v ON true
-     WHERE d.user_id = $1
+     ) AS replacement ON true
+     WHERE d.user_id = $1 AND ($2::uuid IS NULL OR d.id = $2)
      ORDER BY d.created_at DESC, d.id`,
-    [userId],
+    [userId, documentId ?? null],
   );
   return rows;
 }

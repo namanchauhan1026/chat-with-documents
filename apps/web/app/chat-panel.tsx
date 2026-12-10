@@ -167,7 +167,9 @@ function AnswerContent({ answer, documents, onSessionExpired }: {
   const current = answer.segments.every((segment) => segment.citations.every((citation) =>
     documents.some((document) => document.id === citation.documentId && document.versionId === citation.versionId)));
 
-  if (!current) return <p className="text-sm text-slate-700">{answerMessages.source_changed}</p>;
+  if (!current) {
+    return <p className="text-sm text-slate-700">A cited PDF was updated. Ask again to use the current version.</p>;
+  }
   if (answer.status === 'not_found') {
     return <p className="text-sm text-slate-700">{answerMessages[answer.reason ?? 'insufficient_evidence']}</p>;
   }

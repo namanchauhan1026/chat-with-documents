@@ -76,7 +76,7 @@ export function publishResult(pool: Pool, job: Job, result: PdfResult) {
     const status = result.ok ? 'ready' : result.retryable && job.attempt < 3 ? 'queued' : 'failed';
     const updated = await client.query(`
       UPDATE virallens.document_versions
-      SET status = $3, parse_report = $4, is_active = ($3 = 'ready' AND version_number = 1)
+      SET status = $3, parse_report = $4
       WHERE user_id = $1 AND id = $2 AND status = 'processing'
     `, [job.userId, job.versionId, status, status === 'queued' ? null : JSON.stringify(result.report)]);
     if (updated.rowCount !== 1) throw new Error('Ingestion version changed');
