@@ -8,6 +8,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@huggingface/transformers": "^3.8.1",
+    "pdfjs-dist": "^6.5.438",
     "pg": "^8.16.0"
   },
   "devDependencies": {

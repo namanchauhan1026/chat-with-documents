@@ -1,7 +1,10 @@
 import express from 'express';
 import type { ErrorRequestHandler } from 'express';
 import type { Pool } from 'pg';
+import { createAuthMiddleware } from './auth/auth.middleware.ts';
 import { createAuthRouter } from './auth/auth.routes.ts';
+import { createAuthService } from './auth/auth.service.ts';
+import { createDocumentsRouter } from './documents/documents.routes.ts';
 import { createHealthRouter } from './health/health.routes.ts';
 
 const handleError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
@@ -21,8 +24,11 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
 export function createApp(pool: Pool) {
   const app = express();
   app.disable('x-powered-by');
+  const auth = createAuthService(pool);
+  const authMiddleware = createAuthMiddleware(auth);
 
-  app.use('/api/auth', createAuthRouter(pool));
+  app.use('/api/auth', createAuthRouter(auth, authMiddleware.requireSameOrigin));
+  app.use('/api/documents', createDocumentsRouter(pool, authMiddleware));
   app.use('/api/health', createHealthRouter(pool));
   app.use(handleError);
   return app;

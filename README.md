@@ -1,6 +1,6 @@
 # ViralLens · Chat with your documents
 
-ViralLens is a take-home project for asking questions about private PDFs and showing the evidence behind each answer. The current milestone supports signing up and signing in with private, expiring sessions. The TypeScript worker currently checks its database connection.
+ViralLens is a take-home project for asking questions about private PDFs and showing the evidence behind each answer. You can upload PDFs, watch them index, and download the originals from your private document list.
 
 ## Run locally
 
@@ -25,6 +25,8 @@ docker compose up --build
 
 Open [http://localhost:3000](http://localhost:3000) to create an account. The same web origin serves [`/api/health`](http://localhost:3000/api/health). A one-shot migration service applies the schema before the API and worker start. Both connect with their own restricted roles.
 
+To inspect the Docker database in DBeaver or another PostgreSQL viewer, connect to host `127.0.0.1`, port `5433`, database `virallens`, and user `virallens`. Use the `POSTGRES_PASSWORD` from your ignored `.env` file. Application tables are in the `virallens` schema. Set `POSTGRES_PORT` in `.env` if you need a different host port.
+
 ```bash
 docker compose down
 ```
@@ -36,7 +38,7 @@ Use Node.js 24 and a local PostgreSQL server with pgvector installed. Create a p
 ```bash
 psql -h 127.0.0.1 -U YOUR_ADMIN_USER -d YOUR_DATABASE -v ON_ERROR_STOP=1 -f db/init.sql
 cp .env.local-db.example .env.local-db
-npm ci
+ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci
 ```
 
 Fill in `.env.local-db` with two distinct PostgreSQL role names and passwords. Add the migration connection to a separate ignored `.env.local-admin` file.
@@ -59,7 +61,7 @@ npm run dev:api
 npm run dev:web -- --port 3001
 ```
 
-Open [localhost:3001/api/health](http://localhost:3001/api/health) to verify the connection. Run `npm run dev:worker` to check the worker's connection. The worker currently exits after the check.
+Open [localhost:3001/api/health](http://localhost:3001/api/health) to verify the connection. Run `npm run dev:worker` in a third terminal to process uploads.
 
 ### App in Docker with PostgreSQL on your machine
 
@@ -76,7 +78,7 @@ Open [localhost:3002/api/health](http://localhost:3002/api/health). Stop this st
 Use Node.js 24 and npm. Start the app before running the smoke tests. They default to port `3000`. Set `APP_URL` to the matching URL when using another port, for example `APP_URL=http://127.0.0.1:3001 npm test`.
 
 ```bash
-npm ci
+ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci
 npm run lint
 npm run typecheck
 npm run build
@@ -85,11 +87,21 @@ npm test
 
 Run `npm run test:auth` against a test database with the app started. Supply `TEST_DATABASE_ADMIN_URL`, `TEST_DATABASE_URL`, and `TEST_WORKER_DATABASE_URL` for that database, plus `APP_URL` if using a different port. The test uses the actual roles to check account isolation, PostgreSQL connection reuse, session expiry, and logout.
 
+Run `npm run test:documents` with the same test app, admin, and API connection settings. It verifies the upload limit, PDF signatures, private downloads, and ownership constraints under the API role.
+
+Run `npm run test:ingestion` with the worker running and the same connection variables as the auth tests. It checks real embeddings, page provenance, unusable PDFs, and recovery after a worker lease expires.
+
 ## Accounts and sessions
 
 The API hashes passwords with Argon2id and stores digests of random session tokens. A session expires after seven days. The cookie is HttpOnly and SameSite=Lax, and HTTPS origins also receive the Secure flag. For a deployment, set `APP_ORIGIN` to the public HTTPS origin. For native development on a different port, set `WEB_PORT` in `.env.local-db` to match the frontend port.
 
 Authentication writes require the configured browser origin. Signup and login are rate-limited by the direct connection, so requests through the same local Next.js proxy share a limit. PostgreSQL enforces row-level security for sessions, with the tenant set only for the lifetime of one transaction. The worker has its own database role.
+
+## PDF uploads
+
+The upload endpoint accepts one PDF up to 25 MiB. It checks the file signature, limits upload attempts per account, and stores the document, pending version, original bytes, and ingestion job in one PostgreSQL transaction.
+
+Downloads require the owning account's session. The API serves the original as an attachment with private caching disabled, and returns the same 404 for missing files and files owned by another account.
 
 ## Backend structure
 
@@ -111,8 +123,10 @@ Run Git commands from the directory containing this README. The `.env.example` a
 
 To enable the staged secret scan, run `git config --local core.hooksPath .githooks`. The hook uses a local Gitleaks binary when available and can run the pinned scanner container through Docker.
 
-## Planned ingestion limits and models
+## PDF indexing
 
-- Target limits for ingestion are 25 MiB and 300 pages per PDF. The upload API and worker will enforce these in Steps 03 and 04.
-- The planned local embedding model is [`Xenova/bge-small-en-v1.5`](https://huggingface.co/Xenova/bge-small-en-v1.5). The ingestion setup will download and cache the weights once. An offline runtime needs those weights already cached.
-- This milestone starts without model downloads or API keys. Choose the generation backend after measuring cold start with a candidate local model.
+The worker extracts the text layer from up to 300 pages, groups it into page-scoped chunks, and stores 384-dimensional embeddings in PostgreSQL. A successful first version becomes active in the same transaction. Encrypted PDFs and PDFs without readable text show an error. A ready PDF can still report individual pages without readable text. OCR is a later feature.
+
+The worker downloads the quantized [`Xenova/bge-small-en-v1.5`](https://huggingface.co/Xenova/bge-small-en-v1.5) weights on the first text-bearing upload. It runs inference locally. Docker persists weights in the `embedding-cache` volume, and native development uses `.cache/embeddings` by default. Set `EMBEDDINGS_CACHE_DIR` to choose a native cache path. Set `EMBEDDINGS_OFFLINE=1` after warming the cache to disable remote model access. Document text stays in the app during indexing.
+
+Each ingestion job has a lease and up to three attempts. The parser runs in a separate process with a 256 MiB V8 old-space limit, a 30-second extraction deadline, and a 180-second embedding deadline. Docker caps the entire worker at 1 GiB. The document list refreshes while jobs are pending.

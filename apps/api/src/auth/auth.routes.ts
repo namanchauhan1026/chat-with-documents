@@ -1,29 +1,13 @@
 import express from 'express';
 import type { RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
-import type { Pool } from 'pg';
 import { createAuthController } from './auth.controller.ts';
-import { createAuthService } from './auth.service.ts';
+import type { AuthService } from './auth.service.ts';
 
-export function createAuthRouter(pool: Pool) {
+export function createAuthRouter(auth: AuthService, requireSameOrigin: RequestHandler) {
   const router = express.Router();
-  const controller = createAuthController(createAuthService(pool));
+  const controller = createAuthController(auth);
   const readJson = express.json({ limit: '4kb' });
-  const webPort = process.env.WEB_PORT || '3001';
-  const trustedOrigins = new Set(
-    process.env.APP_ORIGIN
-      ? [new URL(process.env.APP_ORIGIN).origin]
-      : [`http://localhost:${webPort}`, `http://127.0.0.1:${webPort}`],
-  );
-
-  const requireSameOrigin: RequestHandler = (request, response, next) => {
-    const origin = request.get('origin');
-    if (!origin || !trustedOrigins.has(origin)) {
-      response.status(403).json({ error: 'invalid_origin' });
-      return;
-    }
-    next();
-  };
 
   const limitAuthAttempts = rateLimit({
     windowMs: 60_000,

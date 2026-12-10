@@ -3,6 +3,10 @@
   "private": true,
   "workspaces": ["apps/*"],
   "engines": { "node": ">=24" },
+  "overrides": {
+    "@huggingface/transformers": { "sharp": "^0.35.5" },
+    "onnxruntime-node": { "tar": "^8.0.2" }
+  },
   "scripts": {
     "dev:api": "node --env-file-if-exists=.env.local-db --watch apps/api/src/server.ts",
     "dev:web": "npm run dev --workspace @virallens/web --",
@@ -12,7 +16,9 @@
     "lint": "eslint .",
     "typecheck": "npm run typecheck --workspaces",
     "test": "node --test tests/smoke.test.mjs",
-    "test:auth": "node --test tests/auth.test.mjs"
+    "test:auth": "node --test tests/auth.test.mjs",
+    "test:documents": "node --test tests/documents.test.mjs",
+    "test:ingestion": "node --test tests/ingestion.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.0",

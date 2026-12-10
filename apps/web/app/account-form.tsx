@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
+import { DocumentWorkspace } from './document-workspace';
 
 interface User {
   id: string;
@@ -89,7 +90,7 @@ export function AccountForm() {
 
   if (loading) return <p className="mt-8 text-slate-600" role="status">Checking your session…</p>;
 
-  return (
+  const accountPanel = (
     <section className="mt-8 max-w-md rounded-lg border border-slate-200 p-5" aria-label="Account">
       {user ? (
         <div className="space-y-3">
@@ -131,5 +132,12 @@ export function AccountForm() {
       )}
       {error && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}
     </section>
+  );
+
+  return (
+    <>
+      {accountPanel}
+      {user && <DocumentWorkspace key={user.id} />}
+    </>
   );
 }

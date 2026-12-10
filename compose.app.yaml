@@ -32,6 +32,13 @@ services:
   worker:
     <<: *app
     command: ["node", "apps/worker/dist/worker.js"]
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      EMBEDDINGS_CACHE_DIR: /var/cache/virallens/embeddings
+      EMBEDDINGS_OFFLINE: "${EMBEDDINGS_OFFLINE:-0}"
+    volumes:
+      - embedding-cache:/var/cache/virallens/embeddings
 
   migrate:
     <<: *app

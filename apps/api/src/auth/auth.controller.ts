@@ -1,15 +1,8 @@
 import type { Request, Response } from 'express';
+import { readSessionToken, sessionCookieName } from './auth.middleware.ts';
 import { sessionLifetimeMs } from './auth.service.ts';
 import type { AuthService, AuthSession } from './auth.service.ts';
-import { credentialsSchema, parseSessionToken } from './auth.validators.ts';
-
-const cookieName = 'virallens_session';
-
-function readSessionToken(request: Request) {
-  const cookie = request.headers.cookie?.split(';').map((part) => part.trim())
-    .find((part) => part.startsWith(`${cookieName}=`));
-  return parseSessionToken(cookie?.slice(cookieName.length + 1));
-}
+import { credentialsSchema } from './auth.validators.ts';
 
 function cookieOptions(request: Request) {
   return {
@@ -30,7 +23,7 @@ function readCredentials(request: Request, response: Response) {
 }
 
 function sendSession(request: Request, response: Response, session: AuthSession, status: number) {
-  response.cookie(cookieName, session.token, { ...cookieOptions(request), maxAge: sessionLifetimeMs });
+  response.cookie(sessionCookieName, session.token, { ...cookieOptions(request), maxAge: sessionLifetimeMs });
   response.status(status).json({ user: session.user });
 }
 
@@ -70,7 +63,7 @@ export function createAuthController(auth: AuthService) {
 
   async function logout(request: Request, response: Response) {
     await auth.signOut(readSessionToken(request));
-    response.clearCookie(cookieName, cookieOptions(request));
+    response.clearCookie(sessionCookieName, cookieOptions(request));
     response.status(204).end();
   }
 

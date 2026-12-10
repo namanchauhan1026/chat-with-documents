@@ -41,3 +41,6 @@ services:
       DATABASE_ADMIN_URL: "${DATABASE_ADMIN_URL:?Set DATABASE_ADMIN_URL for migrations}"
       DATABASE_URL: *api-database-url
       WORKER_DATABASE_URL: *worker-database-url
+
+volumes:
+  embedding-cache:

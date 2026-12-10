@@ -4,6 +4,7 @@
 node_modules
 **/node_modules
 **/.next
+.cache
 **/dist
 **/*.tsbuildinfo
 **/next-env.d.ts
