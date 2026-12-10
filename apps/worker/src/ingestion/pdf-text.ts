@@ -1,5 +1,6 @@
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type { ParseReport } from './types.ts';
+import { readPageLayout } from './page-layout.ts';
+import type { ParseReport, TableData } from './types.ts';
 
 const maxPages = 300;
 const maxCharacters = 1_000_000;
@@ -9,6 +10,7 @@ const chunkSize = 1_000;
 interface TextChunk {
   pageNumber: number;
   content: string;
+  table?: TableData;
 }
 
 export class PdfError extends Error {
@@ -51,7 +53,7 @@ export async function extractPdfText(bytes: Uint8Array) {
       throw new PdfError('encrypted_pdf');
     }
 
-    const report = { pageCount: pdf.numPages, pagesWithoutText: [] as number[] };
+    const report: ParseReport = { pageCount: pdf.numPages, pagesWithoutText: [] };
     if (pdf.numPages > maxPages) throw new PdfError('too_many_pages', report);
 
     const chunks: TextChunk[] = [];
@@ -59,32 +61,33 @@ export async function extractPdfText(bytes: Uint8Array) {
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
       const page = await pdf.getPage(pageNumber);
       const { items } = await page.getTextContent();
-      const fragments: string[] = [];
-      let previousY: number | undefined;
-
+      const runs: Parameters<typeof readPageLayout>[0] = [];
       for (const item of items) {
         if (!('str' in item)) continue;
-        const y = item.transform[5];
-        const fragment = item.str.replaceAll('\0', '');
-        characters += fragment.length;
+        const text = item.str.replaceAll('\0', '').trim();
+        characters += item.str.length;
         if (characters > maxCharacters) throw new PdfError('extraction_limit', report);
-        if (previousY !== undefined && Math.abs(previousY - y) > Math.max(2, item.height) * 1.7) {
-          fragments.push('\n\n');
-        }
-        fragments.push(fragment, item.hasEOL ? '\n' : ' ');
-        previousY = y;
+        if (!text) continue;
+        runs.push({ text, x: item.transform[4], y: item.transform[5], width: item.width, height: item.height });
       }
 
-      const paragraphs = splitParagraphs(fragments.join(''));
-      if (!paragraphs.length) report.pagesWithoutText.push(pageNumber);
-      for (const content of paragraphs) {
-        chunks.push({ pageNumber, content });
+      const { blocks, uncertainTable, hasText } = readPageLayout(runs, chunkSize);
+      if (!hasText) report.pagesWithoutText?.push(pageNumber);
+      if (uncertainTable) (report.pagesWithUncertainTables ??= []).push(pageNumber);
+      for (const block of blocks) {
+        if ('table' in block) {
+          const { headers, rows } = block.table;
+          const content = [headers, ...rows].map((row) => row.join(' ')).join('\n');
+          chunks.push({ pageNumber, content, table: block.table });
+        } else {
+          for (const content of splitParagraphs(block.text)) chunks.push({ pageNumber, content });
+        }
         if (chunks.length > maxChunks) throw new PdfError('extraction_limit', report);
       }
       page.cleanup();
     }
 
-    if (!chunks.length) throw new PdfError('textless_pdf', report);
+    if (!chunks.length) throw new PdfError(report.pagesWithUncertainTables ? 'uncertain_table_layout' : 'textless_pdf', report);
     return { chunks, report };
   } catch (error) {
     if (error instanceof PdfError) throw error;

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { extractAnswer, selectEvidence, topicWords, verifyAnswer } from '../apps/api/src/chat/chat.evidence.ts';
 import { createAnswerGenerator } from '../apps/api/src/chat/chat.generator.ts';
+import { selectSemanticEvidence } from '../apps/api/src/chat/semantic-evidence.ts';
 
 const source = {
   chunkId: randomUUID(),
@@ -35,6 +36,13 @@ test('rejects weak, irrelevant, or vague matches', () => {
   assert.deepEqual(selectEvidence(topicWords(question), [{ ...source, similarity: 0.3 }]), []);
   assert.deepEqual(selectEvidence(topicWords('Where is the bicycle repair station?'), [source]), []);
   assert.deepEqual(selectEvidence(topicWords('Tell me about this'), [source]), []);
+});
+
+test('semantic fallback abstains when two different sentences score nearly the same', async () => {
+  const ranked = await selectSemanticEvidence('What is the reimbursement window?', [1, 0], [source],
+    async () => [[0.68, 0], [0.67, 0]],
+  );
+  assert.deepEqual(ranked, []);
 });
 
 test('drops altered quotes and invented citations while keeping supported segments', () => {

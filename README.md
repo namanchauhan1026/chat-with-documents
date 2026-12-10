@@ -129,6 +129,10 @@ To enable the staged secret scan, run `git config --local core.hooksPath .githoo
 
 The worker extracts the text layer from up to 300 pages, groups it into page-scoped chunks, and stores 384-dimensional embeddings in PostgreSQL. A successful first version becomes active in the same transaction. Encrypted PDFs and PDFs without readable text show an error. A ready PDF can still report individual pages without readable text. OCR is a later feature.
 
+Table lookups support searchable PDFs with a header on each page, aligned numeric columns, and a row label in the first column. The worker keeps complete rows, repeats headers in each chunk, and can join labels that wrap onto a nearby line. Ask for a named row and column, such as “What is the throughput for Powder Mixer?” An explicit unit in the header, such as `Throughput (kg/h)`, is returned with a bare number. Citations show the row and its headers, and open the original page.
+
+Check **Extraction gaps** for pages with missing text or a detected table layout the worker could not verify. Uncertain rows are excluded from search. Tables with merged or irregular cells, headers carried over from an earlier page, and scanned tables may be missed or skipped. Re-upload a PDF indexed before table support to make its table cells searchable. Run `npm run test:layout` for the synthetic layout checks.
+
 The worker downloads the quantized [`Xenova/bge-small-en-v1.5`](https://huggingface.co/Xenova/bge-small-en-v1.5) weights on the first text-bearing upload. It runs inference locally. Docker persists weights in the `embedding-cache` volume, and native development uses `.cache/embeddings` by default. Set `EMBEDDINGS_CACHE_DIR` to choose a native cache path. Set `EMBEDDINGS_OFFLINE=1` after warming the cache to disable remote model access. Document text stays in the app during indexing.
 
 Each ingestion job has a lease and up to three attempts. The parser runs in a separate process with a 256 MiB V8 old-space limit, a 30-second extraction deadline, and a 180-second embedding deadline. Docker caps the entire worker at 1 GiB. The document list refreshes while jobs are pending.
@@ -139,7 +143,9 @@ Once a PDF is **Ready**, use **Ask your documents** to search all ready PDFs or 
 
 The authenticated `POST /api/chat` endpoint accepts a JSON body with a `question` and an optional `documentId`. Send it from the same browser origin as the app. The API uses the worker's embedding model for the question and searches the signed-in user's active, ready PDF versions. It ranks candidates with pgvector cosine similarity, then uses topic overlap as an extra check before answering.
 
-The default mode returns complete sentences directly from verified source chunks. An answer includes the document title, version, page, exact quote, and URL for the authorized original. The API returns `not_found` when it cannot verify a passage, and `partial` when it retains only some evidence or finds potentially conflicting values. The relevance gate prefers abstention on prompts that use different terminology from the source. It was checked against focused fixtures, so it can still miss answers in unfamiliar documents.
+The default mode returns complete sentences directly from verified source chunks. When keyword matching finds no sentence, the API compares the question to individual source sentences using the local embedding model. This can find paraphrases such as “getting my money back” for “request a refund.” If the matches are weak or two different sentences score nearly the same, the API abstains.
+
+An answer includes the document title, version, page, exact quote, and URL for the authorized original. The API returns `not_found` when it cannot verify a passage, and `partial` when it retains only some evidence or finds potentially conflicting values. The paraphrase fallback was checked against focused fixtures and can still miss questions in unfamiliar documents.
 
 To use a local Ollama model to select evidence, set `OLLAMA_MODEL` to an installed model that supports structured output. Native development uses `http://127.0.0.1:11434` by default. In Docker, the default is `http://host.docker.internal:11434`. Set `OLLAMA_URL` if your Ollama server listens on a different reachable address.
 

@@ -6,6 +6,7 @@ import { Pool } from 'pg';
 import { createChatService } from '../apps/api/src/chat/chat.service.ts';
 import { extractAnswer } from '../apps/api/src/chat/chat.evidence.ts';
 import { createPdf } from './fixtures/pdf.mjs';
+import { equipmentReport } from './fixtures/tables.mjs';
 
 const baseUrl = new URL(process.env.APP_URL ?? 'http://127.0.0.1:3000');
 const origin = process.env.TEST_APP_ORIGIN ?? baseUrl.origin;
@@ -35,9 +36,9 @@ async function signUp(email) {
   return { ...user, cookie: response.headers.get('set-cookie').split(';')[0] };
 }
 
-async function upload(user, title, text) {
+async function upload(user, title, bytes) {
   const body = new FormData();
-  body.append('file', new Blob([createPdf([text])], { type: 'application/pdf' }), `${title}.pdf`);
+  body.append('file', new Blob([bytes], { type: 'application/pdf' }), `${title}.pdf`);
   const response = await api('documents', {
     method: 'POST', body, headers: { Origin: origin, Cookie: user.cookie },
   });
@@ -89,9 +90,9 @@ test('chat returns verified evidence from active files and keeps tenants separat
     assert.deepEqual(await empty.json(), { status: 'not_found', reason: 'insufficient_evidence', segments: [] });
   });
 
-  const original = await upload(owner, 'Original refund policy', originalQuote);
-  const competing = await upload(owner, 'Competing refund policy', updatedQuote);
-  const privateFile = await upload(other, 'Private gate handbook', canaryQuote);
+  const original = await upload(owner, 'Original refund policy', createPdf([originalQuote]));
+  const competing = await upload(owner, 'Competing refund policy', createPdf([updatedQuote]));
+  const privateFile = await upload(other, 'Private gate handbook', createPdf([canaryQuote]));
   await Promise.all([waitUntilReady(owner, [original.id, competing.id]), waitUntilReady(other, [privateFile.id])]);
 
   await t.test('uses the selected document and cites the original page', async () => {
@@ -110,6 +111,32 @@ test('chat returns verified evidence from active files and keeps tenants separat
 
     const scoped = await chat(owner, { question, documentId: competing.id });
     assert.equal((await scoped.json()).segments[0].text, updatedQuote);
+  });
+
+  await t.test('finds paraphrases with the real model and abstains when the requested detail is absent', async () => {
+    const email = `chat-paraphrase-${suffix}@example.test`;
+    emails.push(email);
+    const reader = await signUp(email);
+    const supportText = 'A network outage must be reported to the service desk.';
+    const policy = await upload(reader, 'Refund policy', createPdf([originalQuote]));
+    const support = await upload(reader, 'Support guide', createPdf([`The receipt is required. ${supportText}`]));
+    await waitUntilReady(reader, [policy.id, support.id]);
+
+    for (const [question, documentId, quote] of [
+      ['What is the window for getting my money back?', policy.id, originalQuote],
+      ['Who do I contact if the internet stops working?', support.id, supportText],
+    ]) {
+      const response = await chat(reader, { question, documentId });
+      assert.equal(response.status, 200);
+      const answer = await response.json();
+      assert.equal(answer.status, 'answered');
+      assert.equal(answer.segments[0].text, quote);
+      assert.equal(answer.segments[0].citations[0].quote, quote);
+    }
+
+    const unsupported = await chat(reader, { question: 'How much money can I get back?', documentId: policy.id });
+    assert.equal(unsupported.status, 200);
+    assert.equal((await unsupported.json()).status, 'not_found');
   });
 
   await t.test('surfaces disagreeing quantities and abstains for unrelated or vague questions', async () => {
@@ -133,6 +160,33 @@ test('chat returns verified evidence from active files and keeps tenants separat
     const own = await chat(other, { question: canaryQuestion });
     assert.equal((await own.json()).segments[0].text, canaryQuote);
     assert.equal((await runtime.query('SELECT id FROM virallens.chunks')).rowCount, 0);
+  });
+
+  await t.test('finds named cells in a long PDF and excludes uncertain and private tables', async () => {
+    const report = await upload(other, 'Equipment report', createPdf(equipmentReport()));
+    await waitUntilReady(other, [report.id]);
+    const input = { question: 'What is the throughput for Powder Mixer?' };
+    assert.equal((await (await chat(owner, input)).json()).status, 'not_found');
+    assert.equal((await chat(owner, { ...input, documentId: report.id })).status, 404);
+
+    const response = await chat(other, { ...input, documentId: report.id });
+    assert.equal(response.status, 200);
+    const answer = await response.json();
+    assert.equal(answer.status, 'answered');
+    assert.equal(answer.segments[0].text, '42 kg/h');
+    const [{ pageNumber, quote, table, url }] = answer.segments[0].citations;
+    assert.equal(pageNumber, 35);
+    assert.equal(quote, 'Powder Mixer 42 8');
+    assert.deepEqual(table, {
+      headers: ['Machine', 'Throughput (kg/h)', 'Pressure (bar)'],
+      cells: ['Powder Mixer', '42', '8'],
+    });
+    assert.equal((await api(url.slice(5), { headers: { Cookie: other.cookie } })).status, 200);
+    const uncertain = await chat(other, { question: 'What is the pressure for Prototype D?', documentId: report.id });
+    assert.equal((await uncertain.json()).status, 'not_found');
+    const list = await (await api('documents', { headers: { Cookie: other.cookie } })).json();
+    const indexed = list.documents.find(({ id }) => id === report.id);
+    assert.deepEqual(indexed.parseReport, { pageCount: 36, pagesWithoutText: [1], pagesWithUncertainTables: [36] });
   });
 
   await t.test('rechecks active sources after generation and distinguishes provider outages', async () => {

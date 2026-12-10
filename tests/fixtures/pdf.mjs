@@ -1,3 +1,11 @@
+function textStream(page) {
+  const runs = typeof page === 'string' ? (page ? [[36, 720, page]] : []) : page;
+  return runs.map(([x, y, text]) => {
+    const escaped = text.replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)');
+    return `BT /F1 12 Tf ${x} ${y} Td (${escaped}) Tj ET\n`;
+  }).join('');
+}
+
 export function createPdf(pages) {
   const kids = pages.map((_text, index) => `${4 + index * 2} 0 R`).join(' ');
   const objects = [
@@ -6,7 +14,7 @@ export function createPdf(pages) {
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   ];
   for (let index = 0; index < pages.length; index++) {
-    const stream = pages[index] ? `BT /F1 12 Tf 36 720 Td (${pages[index]}) Tj ET\n` : '';
+    const stream = textStream(pages[index]);
     objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]
       /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + index * 2} 0 R >>`);
     objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}endstream`);

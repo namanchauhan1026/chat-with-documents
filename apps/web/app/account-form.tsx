@@ -116,56 +116,55 @@ export function AccountForm() {
     }
   }
 
-  if (loading) return <p className="mt-8 text-slate-600" role="status">Checking your session…</p>;
-
-  const accountPanel = (
-    <section className="mt-8 max-w-md rounded-lg border border-slate-200 p-5" aria-label="Account">
-      {user ? (
-        <div className="space-y-3">
-          <p>Signed in as <strong className="break-all">{user.email}</strong></p>
-          <button className="underline underline-offset-4" type="button" disabled={pending} onClick={signOut}>
-            Sign out
-          </button>
-        </div>
-      ) : (
-        <form className="space-y-4" onSubmit={submit}>
-          <h2 className="text-xl font-semibold">{mode === 'signup' ? 'Create an account' : 'Sign in'}</h2>
-          <label className="block">
-            Email
-            <input className="mt-1 w-full rounded-md border border-slate-300 p-2"
-              name="email" type="email" autoComplete="email" maxLength={254} required />
-          </label>
-          <label className="block">
-            Password
-            <input className="mt-1 w-full rounded-md border border-slate-300 p-2"
-              name="password" type="password" minLength={12} maxLength={128} required
-              autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} />
-            {mode === 'signup' && <span className="mt-1 block text-sm text-slate-600">At least 12 characters.</span>}
-          </label>
-          <button className="rounded-md bg-slate-900 px-4 py-2 text-white disabled:opacity-60" disabled={pending}>
-            {mode === 'signup' ? 'Create account' : 'Sign in'}
-          </button>
-          <button
-            className="block text-sm underline underline-offset-4"
-            type="button"
-            disabled={pending}
-            onClick={() => {
-              setMode(mode === 'signup' ? 'login' : 'signup');
-              setError('');
-            }}
-          >
-            {mode === 'signup' ? 'Already have an account? Sign in' : 'Create an account'}
-          </button>
-        </form>
-      )}
-      {error && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}
-    </section>
-  );
-
   return (
     <>
-      {accountPanel}
-      {user && <DocumentWorkspace key={user.id} onSessionExpired={sessionExpired} />}
+      <header className="mb-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-line pb-5">
+        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Chat with your documents</h1>
+        {user && (
+          <div className="flex min-w-0 items-center gap-3">
+            <p className="min-w-0 break-all text-sm text-muted">{user.email}</p>
+            <button className="quiet-button shrink-0" type="button" disabled={pending} onClick={signOut}>
+              Sign out
+            </button>
+          </div>
+        )}
+      </header>
+
+      {loading ? <p className="text-muted" role="status">Checking your session…</p> : user ? (
+        <>
+          {error && <p className="mb-4 text-sm text-red-800" role="alert">{error}</p>}
+          <DocumentWorkspace key={user.id} onSessionExpired={sessionExpired} />
+        </>
+      ) : (
+        <section className="panel mx-auto mt-12 max-w-md p-6 sm:p-8" aria-labelledby="account-heading">
+          <h2 id="account-heading" className="text-2xl font-semibold tracking-tight">
+            {mode === 'signup' ? 'Create an account' : 'Sign in'}
+          </h2>
+          <form className="mt-5 space-y-4" onSubmit={submit}>
+            <label className="block text-sm font-medium">
+              Email
+              <input className="field" name="email" type="email" autoComplete="email" maxLength={254} required />
+            </label>
+            <label className="block text-sm font-medium">
+              Password
+              <input className="field" name="password" type="password" minLength={12} maxLength={128} required
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} />
+              {mode === 'signup' && <span className="mt-2 block font-normal text-muted">At least 12 characters.</span>}
+            </label>
+            {error && <p className="text-sm text-red-800" role="alert">{error}</p>}
+            <button className="primary-button w-full" disabled={pending}>
+              {mode === 'signup' ? 'Create account' : 'Sign in'}
+            </button>
+            <button className="text-link block text-sm" type="button" disabled={pending}
+              onClick={() => {
+                setMode(mode === 'signup' ? 'login' : 'signup');
+                setError('');
+              }}>
+              {mode === 'signup' ? 'Already have an account? Sign in' : 'Create an account'}
+            </button>
+          </form>
+        </section>
+      )}
     </>
   );
 }

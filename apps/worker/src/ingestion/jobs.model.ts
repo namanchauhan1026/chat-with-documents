@@ -50,16 +50,17 @@ export function loadOriginal(pool: Pool, job: Job) {
 }
 
 async function storeChunks(client: PoolClient, job: Job, chunks: IndexedChunk[]) {
-  const rows = chunks.map(({ pageNumber, content, embedding }, index) => ({
+  const rows = chunks.map(({ pageNumber, content, embedding, table }, index) => ({
     ordinal: index + 1,
     page_number: pageNumber,
     content,
+    table_data: table ?? null,
     embedding: JSON.stringify(embedding),
   }));
   await client.query(`
-    INSERT INTO virallens.chunks (user_id, version_id, ordinal, page_number, content, embedding_model, embedding)
-    SELECT $1, $2, ordinal, page_number, content, $3, embedding::public.vector
-    FROM jsonb_to_recordset($4::jsonb) AS chunk(ordinal integer, page_number integer, content text, embedding text)
+    INSERT INTO virallens.chunks (user_id, version_id, ordinal, page_number, content, embedding_model, embedding, table_data)
+    SELECT $1, $2, ordinal, page_number, content, $3, embedding::public.vector, table_data
+    FROM jsonb_to_recordset($4::jsonb) AS chunk(ordinal integer, page_number integer, content text, embedding text, table_data jsonb)
   `, [job.userId, job.versionId, embeddingModel, JSON.stringify(rows)]);
 }
 

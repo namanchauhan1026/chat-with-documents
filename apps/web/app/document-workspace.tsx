@@ -9,14 +9,26 @@ interface DocumentItem {
   title: string;
   versionId: string;
   status: 'queued' | 'processing' | 'ready' | 'failed';
-  parseReport: { pageCount?: number; pagesWithoutText?: number[]; errorCode?: string } | null;
+  parseReport: {
+    pageCount?: number;
+    pagesWithoutText?: number[];
+    pagesWithUncertainTables?: number[];
+    errorCode?: string;
+  } | null;
 }
 
 const statusLabels = { queued: 'Queued', processing: 'Processing', ready: 'Ready', failed: 'Failed' };
+const statusColors = {
+  queued: 'bg-paper text-muted',
+  processing: 'bg-sky-50 text-sky-800',
+  ready: 'bg-wash text-leaf',
+  failed: 'bg-red-50 text-red-800',
+};
 const processingErrors: Record<string, string> = {
   encrypted_pdf: 'This PDF is encrypted. Upload an unlocked copy.',
   invalid_pdf: 'This PDF couldn’t be read. Export it again and retry.',
   too_many_pages: 'This PDF exceeds 300 pages. Split it into smaller files.',
+  uncertain_table_layout: 'No readable passages could be indexed. Try a PDF with clearer columns.',
   textless_pdf: 'No readable text was found. Upload a searchable PDF or run OCR first.',
   extraction_limit: 'This PDF contains too much text to index at once. Split it into smaller files.',
   parse_timeout: 'Reading this PDF took too long. Try splitting it into smaller files.',
@@ -110,66 +122,82 @@ export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () =
     }
   }
 
+  const readyDocuments = documents.filter(({ status }) => status === 'ready');
+
   return (
-    <div className="mt-8 grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-      <section className="min-w-0 space-y-4 rounded-lg border border-slate-200 p-5" aria-label="Your documents">
-        <h2 className="text-xl font-semibold">Your documents</h2>
-        <form className="space-y-3" onSubmit={upload}>
-          <label className="block">
-            Select a PDF <span className="text-sm text-slate-600">(up to 25 MiB)</span>
-            <input className="mt-1 block w-full rounded-md border border-slate-300 p-2"
+    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,21rem)_minmax(0,1fr)]">
+      <section className="panel p-4 sm:p-5" aria-labelledby="documents-heading">
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="documents-heading" className="text-lg font-semibold tracking-tight">Your documents</h2>
+          <button className="quiet-button" type="button" onClick={refresh} disabled={loading || uploading}>
+            Refresh
+          </button>
+        </div>
+        <form className="mt-4 space-y-3 rounded-xl border border-dashed border-line bg-paper p-3" onSubmit={upload}>
+          <label className="block text-sm font-medium">
+            Select a PDF <span className="font-normal text-muted">(up to 25 MiB)</span>
+            <input className="mt-2 block w-full min-w-0 rounded-lg text-sm text-muted file:mr-2
+              file:cursor-pointer file:rounded-lg file:border-0 file:bg-white file:px-2.5 file:py-2 file:font-semibold file:text-ink"
               name="file" type="file" accept=".pdf,application/pdf" required disabled={uploading} />
           </label>
-          <button className="rounded-md bg-slate-900 px-4 py-2 text-white disabled:opacity-60"
-            disabled={loading || uploading}>
+          <button className="primary-button w-full" disabled={loading || uploading}>
             {uploading ? 'Uploading…' : 'Upload PDF'}
           </button>
         </form>
-        {uploadError && <p className="text-sm text-red-700" role="alert">{uploadError}</p>}
-
-        <button className="text-sm underline underline-offset-4" type="button" onClick={refresh}
-          disabled={loading || uploading}>
-          Refresh list
-        </button>
-        {loadError && <p className="text-sm text-red-700" role="alert">{loadError}</p>}
-        {loading && <p className="text-sm text-slate-600" role="status">Loading documents…</p>}
+        {uploadError && <p className="mt-3 text-sm text-red-800" role="alert">{uploadError}</p>}
+        {loadError && <p className="mt-3 text-sm text-red-800" role="alert">{loadError}</p>}
+        {loading && <p className="mt-4 text-sm text-muted" role="status">Loading documents…</p>}
         {!loading && !loadError && documents.length === 0 && (
-          <p className="text-sm text-slate-600">Upload a PDF to get started.</p>
+          <p className="mt-4 text-sm text-muted">Upload a PDF to get started.</p>
         )}
         {documents.length > 0 && (
-          <ul className="divide-y divide-slate-200">
+          <ul className="mt-4 max-h-[26rem] space-y-2 overflow-y-auto" aria-label="Uploaded PDFs"
+            aria-busy={loading}>
             {documents.map((document) => (
-              <li className="flex flex-wrap items-center justify-between gap-2 py-3" key={document.id}>
-                <div className="min-w-0">
-                  <p className="break-all font-medium">{document.title}</p>
-                  <p className="text-sm text-slate-600">{statusLabels[document.status]}</p>
-                  {document.status === 'failed' && (
-                    <p className="text-sm text-red-700">
-                      {processingErrors[document.parseReport?.errorCode ?? ''] ?? 'This PDF couldn’t be indexed.'}
-                    </p>
-                  )}
-                  {document.status === 'ready' && document.parseReport?.pageCount && (
-                    <p className="text-sm text-slate-600">
-                      {document.parseReport.pageCount} {document.parseReport.pageCount === 1 ? 'page' : 'pages'}
-                    </p>
-                  )}
-                  {document.status === 'ready' && document.parseReport?.pagesWithoutText?.length ? (
-                    <p className="break-words text-sm text-slate-600">
-                      Pages without readable text: {document.parseReport.pagesWithoutText.join(', ')}
-                    </p>
+              <li className="rounded-xl border border-line px-3 py-3" key={document.id}>
+                <p className="break-words text-sm font-semibold">{document.title}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+                  <span className={`rounded-full px-2 py-1 font-semibold ${statusColors[document.status]}`}>
+                    {statusLabels[document.status]}
+                  </span>
+                  {document.parseReport?.pageCount ? (
+                    <span>{document.parseReport.pageCount} {document.parseReport.pageCount === 1 ? 'page' : 'pages'}</span>
                   ) : null}
+                  <a className="text-link ml-auto whitespace-nowrap"
+                    href={`/api/documents/${document.id}/versions/${document.versionId}/file`}>
+                    Download PDF
+                  </a>
                 </div>
-                <a className="text-sm underline underline-offset-4"
-                  href={`/api/documents/${document.id}/versions/${document.versionId}/file`}>
-                  Download PDF
-                </a>
+                {document.status === 'failed' && (
+                  <p className="mt-2 text-xs text-red-800">
+                    {processingErrors[document.parseReport?.errorCode ?? ''] ?? 'This PDF couldn’t be indexed.'}
+                  </p>
+                )}
+                <ParseWarnings report={document.parseReport} />
               </li>
             ))}
           </ul>
         )}
+        {readyDocuments.length > 0 && (
+          <a className="text-link mt-3 inline-block text-sm lg:hidden" href="#chat-heading">Jump to chat</a>
+        )}
       </section>
-      <ChatPanel documents={documents.filter((document) => document.status === 'ready')}
-        onSessionExpired={onSessionExpired} />
+      <ChatPanel documents={readyDocuments} onSessionExpired={onSessionExpired} />
     </div>
+  );
+}
+
+function ParseWarnings({ report }: { report: DocumentItem['parseReport'] }) {
+  const blank = report?.pagesWithoutText;
+  const uncertain = report?.pagesWithUncertainTables;
+  if (!blank?.length && !uncertain?.length) return null;
+  return (
+    <details className="mt-2 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
+      <summary className="cursor-pointer font-semibold">Extraction gaps</summary>
+      {blank?.length ? <p className="mt-2 break-words">No readable text on pages {blank.join(', ')}.</p> : null}
+      {uncertain?.length ? (
+        <p className="mt-2 break-words">Table layout could not be verified on pages {uncertain.join(', ')}.</p>
+      ) : null}
+    </details>
   );
 }

@@ -1,1 +1,49 @@
 @import "tailwindcss";
+
+@theme {
+  --color-ink: #152b27;
+  --color-muted: #4c625c;
+  --color-line: #dce7e1;
+  --color-paper: #f3f7f4;
+  --color-leaf: #17634e;
+  --color-wash: #e6f2ec;
+}
+
+@layer base {
+  body {
+    @apply bg-paper text-ink antialiased;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-leaf;
+  }
+
+  button:enabled {
+    @apply cursor-pointer;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply min-w-0 rounded-2xl border border-line bg-white;
+  }
+
+  .field {
+    @apply mt-2 block w-full min-w-0 rounded-xl border border-line bg-white px-3 py-2.5 text-ink
+      placeholder:text-muted disabled:bg-paper disabled:text-muted;
+  }
+
+  .primary-button {
+    @apply inline-flex items-center justify-center rounded-xl bg-leaf px-4 py-2.5 text-sm font-semibold
+      text-white hover:bg-ink disabled:cursor-not-allowed disabled:opacity-65;
+  }
+
+  .quiet-button {
+    @apply rounded-lg border border-line bg-white px-3 py-2 text-sm font-semibold text-ink
+      hover:bg-paper disabled:opacity-65;
+  }
+
+  .text-link {
+    @apply font-semibold text-leaf underline underline-offset-4 hover:text-ink;
+  }
+}

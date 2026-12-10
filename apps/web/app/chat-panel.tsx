@@ -49,9 +49,15 @@ export function ChatPanel({ documents, onSessionExpired }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const request = useRef<AbortController>(null);
+  const transcript = useRef<HTMLDivElement>(null);
   const selected = documents.find((document) => document.id === documentId);
 
   useEffect(() => () => request.current?.abort(), []);
+
+  useEffect(() => {
+    const panel = transcript.current;
+    if (panel && (thread.length || pending)) panel.scrollTop = panel.scrollHeight;
+  }, [thread.length, pending]);
 
   async function ask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -98,45 +104,57 @@ export function ChatPanel({ documents, onSessionExpired }: {
   }
 
   return (
-    <section className="min-w-0 space-y-4 rounded-lg border border-slate-200 p-5" aria-labelledby="chat-heading">
-      <h2 id="chat-heading" className="text-xl font-semibold">Ask your documents</h2>
-      {thread.length > 0 && (
-        <ol className="space-y-4">
-          {thread.map((exchange) => (
-            <li key={exchange.id} className="space-y-3 rounded-md border border-slate-200 p-4">
-              <p className="whitespace-pre-wrap break-words font-medium">{exchange.question}</p>
-              <p className="break-words text-sm text-slate-600">{exchange.scope}</p>
-              <AnswerContent answer={exchange.answer} documents={documents} onSessionExpired={onSessionExpired} />
-            </li>
-          ))}
-        </ol>
-      )}
-      <form className="space-y-3" onSubmit={ask}>
-        <label className="block">
-          Search in
-          <select className="mt-1 block w-full rounded-md border border-slate-300 p-2"
-            value={selected?.id ?? ''} disabled={pending || !documents.length}
-            onChange={(event) => setDocumentId(event.target.value)}>
+    <section className="panel overflow-hidden" aria-labelledby="chat-heading">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4 sm:px-6">
+        <h2 id="chat-heading" className="text-lg font-semibold tracking-tight">Ask your documents</h2>
+        <label className="flex max-w-full items-center gap-2 text-xs font-semibold text-muted">
+          <span className="shrink-0">Search in</span>
+          <select className="field mt-0 max-w-56 py-2 text-sm" value={selected?.id ?? ''}
+            disabled={pending || !documents.length} onChange={(event) => setDocumentId(event.target.value)}>
             <option value="">All ready documents</option>
             {documents.map((document) => <option key={document.id} value={document.id}>{document.title}</option>)}
           </select>
         </label>
-        <label className="block">
+      </div>
+
+      <div ref={transcript} className="min-h-44 max-h-[52vh] overflow-y-auto bg-paper/60 p-4 sm:min-h-60 sm:p-6">
+        {thread.length > 0 ? (
+          <ol className="space-y-5">
+            {thread.map((exchange) => (
+              <li key={exchange.id} className="space-y-3">
+                <div className="ml-auto w-fit max-w-[92%] rounded-2xl rounded-tr-sm bg-wash px-4 py-3 sm:max-w-[85%]">
+                  <p className="whitespace-pre-wrap break-words text-sm font-semibold">{exchange.question}</p>
+                  <p className="mt-1 break-words text-xs text-muted">{exchange.scope}</p>
+                </div>
+                <div className="rounded-2xl rounded-tl-sm border border-line bg-white p-4">
+                  <AnswerContent answer={exchange.answer} documents={documents} onSessionExpired={onSessionExpired} />
+                </div>
+              </li>
+            ))}
+          </ol>
+        ) : !pending && (
+          <p className="mx-auto max-w-xs py-10 text-center text-sm leading-relaxed text-muted">
+            {documents.length ? 'Ask about a specific detail in your PDFs. Answers include a quote and its source page.' :
+              'Questions are available when a PDF is Ready.'}
+          </p>
+        )}
+        <p className={pending ? 'mt-3 text-sm text-muted' : 'sr-only'} role="status">
+          {pending ? 'Searching your documents…' : thread.length ? 'Answer received.' : ''}
+        </p>
+      </div>
+
+      <form className="space-y-3 border-t border-line p-4 sm:px-6" onSubmit={ask}>
+        <label className="block text-sm font-semibold">
           Question
-          <textarea className="mt-1 block w-full rounded-md border border-slate-300 p-2"
-            value={question} onChange={(event) => setQuestion(event.target.value)}
-            required minLength={3} maxLength={500} rows={3} disabled={pending || !documents.length} />
+          <textarea className="field resize-y" value={question}
+            onChange={(event) => setQuestion(event.target.value)} placeholder="What would you like to know?"
+            required minLength={3} maxLength={500} rows={2} disabled={pending || !documents.length} />
         </label>
-        <button className="rounded-md bg-slate-900 px-4 py-2 text-white disabled:opacity-60"
-          disabled={pending || !documents.length}>
-          Ask question
-        </button>
+        {error && <p className="text-sm text-red-800" role="alert">{error}</p>}
+        <div className="flex justify-end">
+          <button className="primary-button" disabled={pending || !documents.length}>Ask question</button>
+        </div>
       </form>
-      <p className={pending || !documents.length ? 'text-sm text-slate-600' : 'sr-only'} role="status">
-        {pending ? 'Searching your documents…' : !documents.length ? 'Questions are available when a PDF is Ready.' :
-          thread.length ? 'Answer received.' : ''}
-      </p>
-      {error && <p className="text-sm text-red-700" role="alert">{error}</p>}
     </section>
   );
 }
@@ -157,11 +175,11 @@ function AnswerContent({ answer, documents, onSessionExpired }: {
   return (
     <div className="space-y-4">
       {answer.status === 'partial' && (
-        <p className="text-sm text-slate-700">Partial answer. {answer.reason && answerMessages[answer.reason]}</p>
+        <p className="rounded-lg bg-amber-50 p-2.5 text-sm text-amber-900">Partial answer. {answer.reason && answerMessages[answer.reason]}</p>
       )}
       {answer.segments.map((segment, index) => (
         <div key={index} className="space-y-2">
-          <p className="whitespace-pre-wrap break-words">{segment.text}</p>
+          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{segment.text}</p>
           <ul className="space-y-2" aria-label="Sources">
             {segment.citations.map((citation, sourceIndex) => (
               <li key={sourceIndex}>

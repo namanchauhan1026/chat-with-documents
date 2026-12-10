@@ -4,11 +4,16 @@ import type { AnswerDraft } from './chat.validators.ts';
 
 const minimumSimilarity = 0.55;
 const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
+const quantityPattern = /[$€£]\s*\d[\d.,]*|\b\d[\d.,]*\s*(?:days?|weeks?|months?|years?|hours?|percent|%)/i;
 const stopWords = new Set(
   'a an and are as at be been by can could did do does for from had has have how i in is it its me more my of on or our please says should so tell that the their them these they this those to us was were what when where which who why will with would you your about can many'.split(' '),
 );
 
-export type Evidence = Omit<RetrievedChunk, 'content' | 'similarity'> & { quote: string; terms: string };
+export type Evidence = Omit<RetrievedChunk, 'content' | 'similarity' | 'tableData'> & {
+  quote: string;
+  terms: string;
+  table?: { headers: string[]; cells: string[]; answer: string };
+};
 
 export interface Citation {
   chunkId: string;
@@ -19,6 +24,7 @@ export interface Citation {
   pageNumber: number;
   quote: string;
   url: string;
+  table?: { headers: string[]; cells: string[] };
 }
 
 export interface Answer {
@@ -38,22 +44,29 @@ export function topicWords(text: string) {
     .map((word) => word.length > 4 ? word.replace(/ies$/, 'y').replace(/(?<!s)s$/, '') : word));
 }
 
+export function sourceSentences(chunk: RetrievedChunk): Evidence[] {
+  const { content, tableData, chunkId, documentId, title, versionId, versionNumber, pageNumber } = chunk;
+  if (tableData) return [];
+  return Array.from(sentences.segment(content), ({ segment }) => normalizeQuote(segment))
+    .filter((quote) => quote.length > 0 && quote.length <= 1_200)
+    .map((quote) => ({ chunkId, documentId, title, versionId, versionNumber, pageNumber, quote, terms: '' }));
+}
+
 export function selectEvidence(topics: Set<string>, chunks: RetrievedChunk[]): Evidence[] {
   if (!topics.size) return [];
 
   const candidates: { source: Evidence; score: number }[] = [];
   const minimumMatches = topics.size === 1 ? 1 : topics.size < 6 ? 2 : 3;
 
-  for (const { content, similarity, ...source } of chunks) {
-    if (similarity < minimumSimilarity) continue;
-    for (const { segment } of sentences.segment(content)) {
-      const quote = normalizeQuote(segment);
-      const words = topicWords(quote);
+  for (const chunk of chunks) {
+    if (chunk.similarity < minimumSimilarity) continue;
+    for (const source of sourceSentences(chunk)) {
+      const words = topicWords(source.quote);
       const matched = [...topics].filter((topic) => words.has(topic));
       if (matched.length < minimumMatches) continue;
       candidates.push({
-        source: { ...source, quote, terms: matched.sort().join(' ') },
-        score: matched.length + similarity,
+        source: { ...source, terms: matched.sort().join(' ') },
+        score: matched.length + chunk.similarity,
       });
     }
   }
@@ -68,12 +81,23 @@ export function selectEvidence(topics: Set<string>, chunks: RetrievedChunk[]): E
 }
 
 function quantity(quote: string) {
-  return quote.toLowerCase().match(/[$€£]\s*\d[\d.,]*|\b\d[\d.,]*\s*(?:days?|weeks?|months?|years?|hours?|percent|%)/)?.[0]
+  return quote.toLowerCase().match(quantityPattern)?.[0]
     .replace(/\s+/g, '');
+}
+
+export function comparisonText(quote: string) {
+  return quote.toLowerCase().replace(quantityPattern, '[value]');
 }
 
 export function extractAnswer(evidence: Evidence[]): AnswerDraft {
   const primary = evidence[0];
+  if (primary.table) {
+    return {
+      status: evidence.length > 1 ? 'conflicting' : 'answered',
+      segments: evidence.map(({ chunkId, quote, table }) =>
+        ({ text: table?.answer ?? quote, citations: [{ chunkId, quote }] })),
+    };
+  }
   const primaryQuantity = quantity(primary.quote);
   const competing = primaryQuantity && evidence.find((source) => {
     const value = quantity(source.quote);
@@ -105,15 +129,16 @@ export function verifyAnswer(rawDraft: unknown, evidence: Evidence[]): Answer {
     );
     if (!sources.every((source) => source !== undefined)) continue;
 
-    // Require a whole source sentence. Matching a substring could drop a negation or change a number.
+    // Require the full quote for prose and the exact selected cell and unit for a table.
     const text = normalizeQuote(segment.text);
-    if (sources.some((source) => source.quote !== text)) continue;
+    if (sources.some((source) => (source.table?.answer ?? source.quote) !== text)) continue;
 
     verified.push({
       text,
-      citations: sources.map(({ chunkId, documentId, title, versionId, versionNumber, pageNumber, quote }) => ({
+      citations: sources.map(({ chunkId, documentId, title, versionId, versionNumber, pageNumber, quote, table }) => ({
         chunkId, documentId, title, versionId, versionNumber, pageNumber, quote,
         url: `/api/documents/${documentId}/versions/${versionId}/file`,
+        ...(table && { table: { headers: table.headers, cells: table.cells } }),
       })),
     });
   }

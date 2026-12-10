@@ -11,6 +11,7 @@ export interface Citation {
   pageNumber: number;
   quote: string;
   url: string;
+  table?: { headers: string[]; cells: string[] };
 }
 
 export function CitationPreview({ citation, onSessionExpired }: {
@@ -20,10 +21,33 @@ export function CitationPreview({ citation, onSessionExpired }: {
   const [open, setOpen] = useState(false);
 
   return (
-    <div className="space-y-2 rounded-md bg-slate-50 p-3 text-sm">
-      <p className="break-words font-medium">{citation.title} · Version {citation.versionNumber} · Page {citation.pageNumber}</p>
-      <blockquote className="break-words border-l-2 border-slate-300 pl-3 text-slate-700">{citation.quote}</blockquote>
-      <button className="underline underline-offset-4" type="button" aria-expanded={open}
+    <div className="space-y-2 rounded-xl border border-line bg-paper p-3 text-sm">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <p className="min-w-0 break-words font-semibold">{citation.title}</p>
+        <p className="text-xs text-muted">Version {citation.versionNumber} · Page {citation.pageNumber}</p>
+      </div>
+      {citation.table ? (
+        <div className="overflow-x-auto rounded-lg border border-line bg-white">
+          <table className="w-full text-left text-xs">
+            <caption className="sr-only">Cited table row</caption>
+            <thead className="border-b border-line bg-wash">
+              <tr>{citation.table.headers.map((label, index) => (
+                <th className="px-3 py-2 font-semibold" key={index} scope="col">{label}</th>
+              ))}</tr>
+            </thead>
+            <tbody>
+              <tr>{citation.table.cells.map((value, index) => index === 0 ? (
+                <th className="px-3 py-2 font-semibold" key={index} scope="row">{value}</th>
+              ) : <td className="px-3 py-2" key={index}>{value}</td>)}</tr>
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <blockquote className="break-words border-l-2 border-leaf pl-3 leading-relaxed text-muted">
+          {citation.quote}
+        </blockquote>
+      )}
+      <button className="quiet-button" type="button" aria-expanded={open}
         onClick={() => setOpen(!open)}>
         {open ? 'Close PDF preview' : `Open page ${citation.pageNumber}`}
       </button>
@@ -88,7 +112,7 @@ function PdfPage({ url, pageNumber, onSessionExpired }: {
       {status === 'failed' && <p role="alert">Couldn’t preview page {pageNumber}. Try downloading the PDF.</p>}
       <canvas ref={canvas} hidden={status !== 'ready'} role="img" aria-label={`PDF page ${pageNumber}`}
         className="h-auto max-w-full border border-slate-200 bg-white" />
-      <a href={url} className="inline-block underline underline-offset-4">Download source PDF</a>
+      <a href={url} className="text-link inline-block">Download source PDF</a>
     </div>
   );
 }

@@ -3,17 +3,23 @@ import { abstain, extractAnswer, selectEvidence, topicWords, verifyAnswer } from
 import { createAnswerGenerator } from './chat.generator.ts';
 import type { AnswerGenerator } from './chat.generator.ts';
 import { activeCitationIds, checkScope, retrieveChunks } from './chat.model.ts';
+import { selectSemanticEvidence } from './semantic-evidence.ts';
+import { selectTableEvidence } from './table-evidence.ts';
 import type { ChatInput } from './chat.validators.ts';
 
 type LocalEmbedder = Awaited<ReturnType<typeof import('@virallens/embeddings').createEmbedder>>;
 
 let embedder: Promise<LocalEmbedder> | undefined;
-async function embedQuestion(question: string) {
+function getEmbedder() {
   embedder ??= import('@virallens/embeddings').then(({ createEmbedder }) => createEmbedder()).catch((error) => {
     embedder = undefined;
     throw error;
   });
-  const encoder = await embedder;
+  return embedder;
+}
+
+async function embedQuestion(question: string) {
+  const encoder = await getEmbedder();
   const [vector] = await encoder.embed([`Represent this sentence for searching relevant passages: ${question}`]);
   return vector;
 }
@@ -38,13 +44,23 @@ export function createChatService(pool: Pool, options: {
     } catch {
       return { error: 'embedding_unavailable', httpStatus: 503 } as const;
     }
-    const chunks = await retrieveChunks(pool, userId, vector, documentId);
-    const evidence = selectEvidence(topics, chunks);
+    const chunks = await retrieveChunks(pool, userId, vector, question, documentId);
+    const tableEvidence = selectTableEvidence(question, chunks);
+    let evidence = tableEvidence.length ? tableEvidence : selectEvidence(topics, chunks);
+    if (!evidence.length) {
+      try {
+        evidence = await selectSemanticEvidence(question, vector, chunks, async (passages) =>
+          (await getEmbedder()).embed(passages),
+        );
+      } catch {
+        return { error: 'embedding_unavailable', httpStatus: 503 } as const;
+      }
+    }
     if (!evidence.length) return { answer: abstain() };
 
     let draft: unknown;
     try {
-      draft = generate ? await generate(question, evidence) : extractAnswer(evidence);
+      draft = generate && !tableEvidence.length ? await generate(question, evidence) : extractAnswer(evidence);
     } catch {
       return { error: 'answer_provider_unavailable', httpStatus: 502 } as const;
     }
