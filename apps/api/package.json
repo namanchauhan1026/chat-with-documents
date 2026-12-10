@@ -3,12 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --watch src/server.ts",
+    "dev": "node --conditions=development --watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@virallens/embeddings": "*",
     "argon2": "^0.45.2",
     "express": "^5.2.0",
     "express-rate-limit": "^8.7.6",

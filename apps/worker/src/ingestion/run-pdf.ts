@@ -8,7 +8,7 @@ const embedTimeoutMs = 180_000;
 export function runPdf(bytes: Buffer, signal: AbortSignal) {
   const script = new URL(import.meta.url.endsWith('.ts') ? './process-pdf.ts' : './process-pdf.js', import.meta.url);
   const child = fork(fileURLToPath(script), {
-    execArgv: ['--max-old-space-size=256'],
+    execArgv: ['--max-old-space-size=256', ...(import.meta.url.endsWith('.ts') ? ['--conditions=development'] : [])],
     env: {
       EMBEDDINGS_CACHE_DIR: process.env.EMBEDDINGS_CACHE_DIR,
       EMBEDDINGS_OFFLINE: process.env.EMBEDDINGS_OFFLINE,

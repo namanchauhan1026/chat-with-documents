@@ -13,5 +13,3 @@ export interface IndexedChunk {
 export type PdfResult =
   | { ok: true; report: ParseReport; chunks: IndexedChunk[] }
   | { ok: false; report: ParseReport; retryable: boolean };
-
-export const embeddingModel = 'Xenova/bge-small-en-v1.5';

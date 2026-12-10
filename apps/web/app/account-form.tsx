@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { DocumentWorkspace } from './document-workspace';
 
@@ -15,6 +15,34 @@ export function AccountForm() {
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+
+  const sessionExpired = useCallback(() => {
+    setUser(undefined);
+    setMode('login');
+    setError('Your session has expired. Sign in again to continue.');
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const controller = new AbortController();
+
+    async function checkSession() {
+      try {
+        const response = await fetch('/api/auth/me', { signal: controller.signal });
+        if (!controller.signal.aborted && response.status === 401) sessionExpired();
+      } catch {
+        // A connection failure does not end the session.
+      }
+    }
+
+    const timer = window.setInterval(checkSession, 60_000);
+    window.addEventListener('focus', checkSession);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkSession);
+    };
+  }, [user, sessionExpired]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -137,7 +165,7 @@ export function AccountForm() {
   return (
     <>
       {accountPanel}
-      {user && <DocumentWorkspace key={user.id} />}
+      {user && <DocumentWorkspace key={user.id} onSessionExpired={sessionExpired} />}
     </>
   );
 }

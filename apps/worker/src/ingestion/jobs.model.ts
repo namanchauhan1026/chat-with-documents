@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { embeddingModel } from './types.ts';
+import { embeddingModel } from '@virallens/embeddings';
 import type { IndexedChunk, PdfResult } from './types.ts';
 
 export interface Job {

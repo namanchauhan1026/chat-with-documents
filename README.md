@@ -91,6 +91,8 @@ Run `npm run test:documents` with the same test app, admin, and API connection s
 
 Run `npm run test:ingestion` with the worker running and the same connection variables as the auth tests. It checks real embeddings, page provenance, unusable PDFs, and recovery after a worker lease expires.
 
+Run `npm run test:chat` with the worker running and the test admin and API connections configured. It checks retrieval through the public web origin, forged and stale citations, weak evidence, and a second account's private document.
+
 ## Accounts and sessions
 
 The API hashes passwords with Argon2id and stores digests of random session tokens. A session expires after seven days. The cookie is HttpOnly and SameSite=Lax, and HTTPS origins also receive the Secure flag. For a deployment, set `APP_ORIGIN` to the public HTTPS origin. For native development on a different port, set `WEB_PORT` in `.env.local-db` to match the frontend port.
@@ -130,3 +132,15 @@ The worker extracts the text layer from up to 300 pages, groups it into page-sco
 The worker downloads the quantized [`Xenova/bge-small-en-v1.5`](https://huggingface.co/Xenova/bge-small-en-v1.5) weights on the first text-bearing upload. It runs inference locally. Docker persists weights in the `embedding-cache` volume, and native development uses `.cache/embeddings` by default. Set `EMBEDDINGS_CACHE_DIR` to choose a native cache path. Set `EMBEDDINGS_OFFLINE=1` after warming the cache to disable remote model access. Document text stays in the app during indexing.
 
 Each ingestion job has a lease and up to three attempts. The parser runs in a separate process with a 256 MiB V8 old-space limit, a 30-second extraction deadline, and a 180-second embedding deadline. Docker caps the entire worker at 1 GiB. The document list refreshes while jobs are pending.
+
+## Verified answers
+
+Once a PDF is **Ready**, use **Ask your documents** to search all ready PDFs or select a single PDF. Each source shows the verified quote, document version, and page. **Open page** previews that page in the workspace. The question thread is kept in the current browser tab and clears on reload or sign-out.
+
+The authenticated `POST /api/chat` endpoint accepts a JSON body with a `question` and an optional `documentId`. Send it from the same browser origin as the app. The API uses the worker's embedding model for the question and searches the signed-in user's active, ready PDF versions. It ranks candidates with pgvector cosine similarity, then uses topic overlap as an extra check before answering.
+
+The default mode returns complete sentences directly from verified source chunks. An answer includes the document title, version, page, exact quote, and URL for the authorized original. The API returns `not_found` when it cannot verify a passage, and `partial` when it retains only some evidence or finds potentially conflicting values. The relevance gate prefers abstention on prompts that use different terminology from the source. It was checked against focused fixtures, so it can still miss answers in unfamiliar documents.
+
+To use a local Ollama model to select evidence, set `OLLAMA_MODEL` to an installed model that supports structured output. Native development uses `http://127.0.0.1:11434` by default. In Docker, the default is `http://host.docker.internal:11434`. Set `OLLAMA_URL` if your Ollama server listens on a different reachable address.
+
+When enabled, Ollama receives the question and selected quotes as data. Its draft has to cite complete, unchanged source sentences. The API checks that cited versions are still active before responding. If the configured provider is unreachable, the endpoint returns `502`.

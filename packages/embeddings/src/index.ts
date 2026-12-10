@@ -1,8 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { env, pipeline } from '@huggingface/transformers';
-import { embeddingModel } from './types.ts';
+export const embeddingModel = 'Xenova/bge-small-en-v1.5';
 
 const dimensions = 384;
 const batchSize = 8;
@@ -37,7 +36,8 @@ async function cacheModelWeights(cacheDir: string) {
   }
 }
 
-export async function embedPassages(passages: string[]) {
+export async function createEmbedder() {
+  const { env, pipeline } = await import('@huggingface/transformers');
   env.cacheDir = resolve(process.env.EMBEDDINGS_CACHE_DIR || '.cache/embeddings');
   env.allowRemoteModels = process.env.EMBEDDINGS_OFFLINE !== '1';
   if (env.allowRemoteModels) await cacheModelWeights(env.cacheDir);
@@ -49,7 +49,7 @@ export async function embedPassages(passages: string[]) {
     session_options: { intraOpNumThreads: 2, interOpNumThreads: 1 },
   });
 
-  try {
+  async function embed(passages: string[]) {
     const embeddings: number[][] = [];
     for (let start = 0; start < passages.length; start += batchSize) {
       const batch = passages.slice(start, start + batchSize);
@@ -62,7 +62,16 @@ export async function embedPassages(passages: string[]) {
       embeddings.push(...vectors);
     }
     return embeddings;
+  }
+
+  return { embed, dispose: () => extractor.dispose() };
+}
+
+export async function embedPassages(passages: string[]) {
+  const embedder = await createEmbedder();
+  try {
+    return await embedder.embed(passages);
   } finally {
-    await extractor.dispose();
+    await embedder.dispose();
   }
 }

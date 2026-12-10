@@ -15,7 +15,7 @@ async function processPdf(bytes: Uint8Array): Promise<PdfResult> {
 
   process.send?.({ type: 'extracted' });
   try {
-    const { embedPassages } = await import('./embeddings.ts');
+    const { embedPassages } = await import('@virallens/embeddings');
     const vectors = await embedPassages(extracted.chunks.map(({ content }) => content));
     return {
       ok: true,

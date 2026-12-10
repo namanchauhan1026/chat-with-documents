@@ -1,16 +1,16 @@
 {
   "name": "virallens-document-chat",
   "private": true,
-  "workspaces": ["apps/*"],
+  "workspaces": ["packages/*", "apps/*"],
   "engines": { "node": ">=24" },
   "overrides": {
     "@huggingface/transformers": { "sharp": "^0.35.5" },
     "onnxruntime-node": { "tar": "^8.0.2" }
   },
   "scripts": {
-    "dev:api": "node --env-file-if-exists=.env.local-db --watch apps/api/src/server.ts",
+    "dev:api": "node --conditions=development --env-file-if-exists=.env.local-db --watch apps/api/src/server.ts",
     "dev:web": "npm run dev --workspace @virallens/web --",
-    "dev:worker": "node --env-file-if-exists=.env.local-db apps/worker/src/worker.ts",
+    "dev:worker": "node --conditions=development --env-file-if-exists=.env.local-db apps/worker/src/worker.ts",
     "db:migrate": "node --env-file-if-exists=.env.local-db --env-file-if-exists=.env.local-admin apps/api/src/migrate.ts",
     "build": "npm run build --workspaces",
     "lint": "eslint .",
@@ -18,7 +18,8 @@
     "test": "node --test tests/smoke.test.mjs",
     "test:auth": "node --test tests/auth.test.mjs",
     "test:documents": "node --test tests/documents.test.mjs",
-    "test:ingestion": "node --test tests/ingestion.test.mjs"
+    "test:ingestion": "node --conditions=development --test tests/ingestion.test.mjs",
+    "test:chat": "node --conditions=development --test tests/chat-verification.test.mjs tests/chat.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.0",
