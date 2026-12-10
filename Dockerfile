@@ -11,6 +11,7 @@ RUN npm ci
 
 COPY tsconfig.node.json ./
 COPY apps/ apps/
+COPY db/migrations/ db/migrations/
 RUN API_ORIGIN=http://api:4000 npm run build && npm prune --omit=dev
 
 ENV NODE_ENV=production

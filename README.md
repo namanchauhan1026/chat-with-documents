@@ -1,6 +1,6 @@
 # ViralLens · Chat with your documents
 
-ViralLens is a take-home project for asking questions about private PDFs and showing the evidence behind each answer. The current milestone provides the Next.js frontend, Express API, PostgreSQL with pgvector, and a TypeScript worker startup check.
+ViralLens is a take-home project for asking questions about private PDFs and showing the evidence behind each answer. The current milestone supports signing up and signing in with private, expiring sessions. The TypeScript worker currently checks its database connection.
 
 ## Run locally
 
@@ -8,14 +8,22 @@ Run the commands below from the directory containing this README. Choose the set
 
 ### App and PostgreSQL in Docker
 
-Install Docker with Compose. On the first run, create an ignored `.env` with a fresh local database password. Use a URL-safe password because Compose uses it to construct the database connection string.
+Install Docker with Compose. Generate the missing passwords in the ignored `.env` file. Keep the existing passwords when reusing a database volume.
 
 ```bash
-(umask 077; set -C; printf 'POSTGRES_PASSWORD=%s\nWEB_PORT=3000\n' "$(openssl rand -hex 24)" > .env)
+(
+  umask 077
+  touch .env
+  for key in POSTGRES_PASSWORD API_DB_PASSWORD WORKER_DB_PASSWORD; do
+    if ! grep -Eq "^${key}=.+$" .env; then
+      printf '\n%s=%s\n' "$key" "$(openssl rand -hex 24)" >> .env
+    fi
+  done
+)
 docker compose up --build
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The same web origin serves [`/api/health`](http://localhost:3000/api/health), proxied by Next.js to Express. Express checks the database by running a pgvector query. The worker does its own startup check and exits successfully. The database volume retains its initialized password. Keep the same `.env` when restarting against that volume.
+Open [http://localhost:3000](http://localhost:3000) to create an account. The same web origin serves [`/api/health`](http://localhost:3000/api/health). A one-shot migration service applies the schema before the API and worker start. Both connect with their own restricted roles.
 
 ```bash
 docker compose down
@@ -31,7 +39,17 @@ cp .env.local-db.example .env.local-db
 npm ci
 ```
 
-Fill in `.env.local-db` with the app's database credentials. Percent-encode URL-reserved characters in the username or password. Start the API and frontend in separate terminals.
+Fill in `.env.local-db` with two distinct PostgreSQL role names and passwords. Add the migration connection to a separate ignored `.env.local-admin` file.
+
+```env
+DATABASE_ADMIN_URL=postgresql://YOUR_ADMIN_USER:YOUR_ADMIN_PASSWORD@127.0.0.1:5432/YOUR_DATABASE
+```
+
+Use the same database in all three URLs. The migration role needs to own that database and be able to create roles. The runner creates the restricted roles if absent. Percent-encode URL-reserved characters in credentials. Run migrations, then start the API and frontend in separate terminals.
+
+```bash
+npm run db:migrate
+```
 
 ```bash
 npm run dev:api
@@ -45,7 +63,7 @@ Open [localhost:3001/api/health](http://localhost:3001/api/health) to verify the
 
 ### App in Docker with PostgreSQL on your machine
 
-Set up the database as above. Copy the connection example to `.env.host-db`, fill in your credentials, change the database hostname to `host.docker.internal`, and add `WEB_PORT=3002`. On Linux, configure PostgreSQL to listen on an address reachable from Docker and allow password-authenticated connections from the Docker network for the app database and role. The Compose file supplies the host gateway mapping.
+Set up the database as above. Copy the connection example to `.env.host-db`, add `DATABASE_ADMIN_URL`, change the hostname in all three URLs to `host.docker.internal`, and set `WEB_PORT=3002`. On Linux, configure PostgreSQL to listen on an address reachable from Docker and allow password-authenticated connections from the Docker network for the project database and its three roles. The Compose file supplies the host gateway mapping and runs the migrations.
 
 ```bash
 docker compose --env-file .env.host-db -f compose.host-db.yaml -p virallens-host-db up --build
@@ -65,6 +83,28 @@ npm run build
 npm test
 ```
 
+Run `npm run test:auth` against a test database with the app started. Supply `TEST_DATABASE_ADMIN_URL`, `TEST_DATABASE_URL`, and `TEST_WORKER_DATABASE_URL` for that database, plus `APP_URL` if using a different port. The test uses the actual roles to check account isolation, PostgreSQL connection reuse, session expiry, and logout.
+
+## Accounts and sessions
+
+The API hashes passwords with Argon2id and stores digests of random session tokens. A session expires after seven days. The cookie is HttpOnly and SameSite=Lax, and HTTPS origins also receive the Secure flag. For a deployment, set `APP_ORIGIN` to the public HTTPS origin. For native development on a different port, set `WEB_PORT` in `.env.local-db` to match the frontend port.
+
+Authentication writes require the configured browser origin. Signup and login are rate-limited by the direct connection, so requests through the same local Next.js proxy share a limit. PostgreSQL enforces row-level security for sessions, with the tenant set only for the lifetime of one transaction. The worker has its own database role.
+
+## Backend structure
+
+The Express backend is organized by feature. [`apps/api/src/auth/`](apps/api/src/auth/) contains the auth feature and is the pattern for new features.
+
+| File suffix | Responsibility |
+| --- | --- |
+| `.routes.ts` | Register URLs and middleware |
+| `.controller.ts` | Read requests and send HTTP responses |
+| `.validators.ts` | Define request schemas and validate input |
+| `.service.ts` | Implement application rules and coordinate transactions |
+| `.model.ts` | Run parameterized PostgreSQL queries |
+
+[`app.ts`](apps/api/src/app.ts) mounts the routers and shared error handler. [`server.ts`](apps/api/src/server.ts) owns startup and shutdown. [`database.ts`](apps/api/src/database.ts) provides the shared pool and transaction helpers.
+
 ## Git
 
 Run Git commands from the directory containing this README. The `.env.example` and `.env.local-db.example` files are configuration templates. Keep your filled-in environment files private.
@@ -76,5 +116,3 @@ To enable the staged secret scan, run `git config --local core.hooksPath .githoo
 - Target limits for ingestion are 25 MiB and 300 pages per PDF. The upload API and worker will enforce these in Steps 03 and 04.
 - The planned local embedding model is [`Xenova/bge-small-en-v1.5`](https://huggingface.co/Xenova/bge-small-en-v1.5). The ingestion setup will download and cache the weights once. An offline runtime needs those weights already cached.
 - This milestone starts without model downloads or API keys. Choose the generation backend after measuring cold start with a candidate local model.
-
-The scaffold uses the bootstrap database role. Step 02 introduces the separate runtime role and tenant policies before accounts or document data are introduced.

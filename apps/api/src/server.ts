@@ -1,28 +1,20 @@
-import express from 'express';
-import { Pool } from 'pg';
+import { createApp } from './app.ts';
+import { assertApiDatabaseRole, createPool } from './database.ts';
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
   throw new Error('DATABASE_URL is required');
 }
 
-const pool = new Pool({ connectionString, connectionTimeoutMillis: 2_000, statement_timeout: 2_000 });
-pool.on('error', () => console.error('An idle PostgreSQL connection failed'));
+const pool = createPool(connectionString);
+try {
+  await assertApiDatabaseRole(pool);
+} catch {
+  await pool.end();
+  throw new Error('Run the database migrations and connect the API using its restricted role');
+}
 
-const app = express();
-app.disable('x-powered-by');
-
-app.get('/api/health', async (_request, response) => {
-  response.set('Cache-Control', 'no-store');
-
-  try {
-    await pool.query("SELECT '[1,2,3]'::vector");
-    response.json({ status: 'ok', postgres: 'ok', pgvector: 'ok' });
-  } catch {
-    response.status(503).json({ status: 'unavailable' });
-  }
-});
-
+const app = createApp(pool);
 const port = Number(process.env.API_PORT ?? 4000);
 const server = app.listen(port, () => console.log(`API listening on port ${port}`));
 

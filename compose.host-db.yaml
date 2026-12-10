@@ -1,8 +1,8 @@
-x-host-database: &host-database
-  environment:
-    DATABASE_URL: "${DATABASE_URL:?Set DATABASE_URL for your PostgreSQL server}"
-  extra_hosts:
-    - "host.docker.internal:host-gateway"
+x-host: &host
+  - "host.docker.internal:host-gateway"
+
+x-api-database-url: &api-database-url "${DATABASE_URL:?Set DATABASE_URL for the API role}"
+x-worker-database-url: &worker-database-url "${WORKER_DATABASE_URL:?Set WORKER_DATABASE_URL for the worker role}"
 
 services:
   web:
@@ -14,10 +14,30 @@ services:
     extends:
       file: compose.app.yaml
       service: api
-    <<: *host-database
+    extra_hosts: *host
+    environment:
+      DATABASE_URL: *api-database-url
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
   worker:
     extends:
       file: compose.app.yaml
       service: worker
-    <<: *host-database
+    extra_hosts: *host
+    environment:
+      WORKER_DATABASE_URL: *worker-database-url
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  migrate:
+    extends:
+      file: compose.app.yaml
+      service: migrate
+    extra_hosts: *host
+    environment:
+      DATABASE_ADMIN_URL: "${DATABASE_ADMIN_URL:?Set DATABASE_ADMIN_URL for migrations}"
+      DATABASE_URL: *api-database-url
+      WORKER_DATABASE_URL: *worker-database-url

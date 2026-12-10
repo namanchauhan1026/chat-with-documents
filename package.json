@@ -7,10 +7,12 @@
     "dev:api": "node --env-file-if-exists=.env.local-db --watch apps/api/src/server.ts",
     "dev:web": "npm run dev --workspace @virallens/web --",
     "dev:worker": "node --env-file-if-exists=.env.local-db apps/worker/src/worker.ts",
+    "db:migrate": "node --env-file-if-exists=.env.local-db --env-file-if-exists=.env.local-admin apps/api/src/migrate.ts",
     "build": "npm run build --workspaces",
     "lint": "eslint .",
     "typecheck": "npm run typecheck --workspaces",
-    "test": "node --test tests/smoke.test.mjs"
+    "test": "node --test tests/smoke.test.mjs",
+    "test:auth": "node --test tests/auth.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.0",

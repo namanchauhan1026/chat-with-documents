@@ -1,4 +1,5 @@
-x-database-url: &database-url "postgresql://virallens:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/virallens"
+x-api-database-url: &api-database-url "postgresql://virallens_api:${API_DB_PASSWORD:?Set API_DB_PASSWORD in .env}@postgres:5432/virallens"
+x-worker-database-url: &worker-database-url "postgresql://virallens_worker:${WORKER_DB_PASSWORD:?Set WORKER_DB_PASSWORD in .env}@postgres:5432/virallens"
 
 services:
   web:
@@ -11,17 +12,29 @@ services:
       file: compose.app.yaml
       service: api
     environment:
-      DATABASE_URL: *database-url
+      DATABASE_URL: *api-database-url
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   worker:
     extends:
       file: compose.app.yaml
       service: worker
     environment:
-      DATABASE_URL: *database-url
+      WORKER_DATABASE_URL: *worker-database-url
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  migrate:
+    extends:
+      file: compose.app.yaml
+      service: migrate
+    environment:
+      DATABASE_ADMIN_URL: "postgresql://virallens:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/virallens"
+      DATABASE_URL: *api-database-url
+      WORKER_DATABASE_URL: *worker-database-url
     depends_on:
       postgres:
         condition: service_healthy
