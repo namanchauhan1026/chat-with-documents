@@ -7,6 +7,7 @@ next-env.d.ts
 .env
 .env.*
 !.env.example
+!.env.local-db.example
 *.local
 .DS_Store
 
@@ -14,8 +15,8 @@ next-env.d.ts
 /.agents/
 /.codex/
 /.aws/
-/AGENTS.md
-/CLAUDE.md
+AGENTS.md
+CLAUDE.md
 /context.md
 /docs/AGENT_GUIDE.md
 /docs/AI_LOG.md

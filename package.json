@@ -4,6 +4,9 @@
   "workspaces": ["apps/*"],
   "engines": { "node": ">=24" },
   "scripts": {
+    "dev:api": "node --env-file-if-exists=.env.local-db --watch apps/api/src/server.ts",
+    "dev:web": "npm run dev --workspace @virallens/web --",
+    "dev:worker": "node --env-file-if-exists=.env.local-db apps/worker/src/worker.ts",
     "build": "npm run build --workspaces",
     "lint": "eslint .",
     "typecheck": "npm run typecheck --workspaces",

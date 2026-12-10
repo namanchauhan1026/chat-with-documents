@@ -1,0 +1,32 @@
+x-app: &app
+  build: .
+  init: true
+
+services:
+  web:
+    <<: *app
+    command: ["npm", "run", "start", "--workspace", "@virallens/web"]
+    environment:
+      HOSTNAME: 0.0.0.0
+      PORT: 3000
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: ["node", "apps/api/dist/server.js"]
+    environment:
+      API_PORT: 4000
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r => { if (!r.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  worker:
+    <<: *app
+    command: ["node", "apps/worker/dist/worker.js"]

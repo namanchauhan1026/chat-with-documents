@@ -1,0 +1,23 @@
+x-host-database: &host-database
+  environment:
+    DATABASE_URL: "${DATABASE_URL:?Set DATABASE_URL for your PostgreSQL server}"
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+
+services:
+  web:
+    extends:
+      file: compose.app.yaml
+      service: web
+
+  api:
+    extends:
+      file: compose.app.yaml
+      service: api
+    <<: *host-database
+
+  worker:
+    extends:
+      file: compose.app.yaml
+      service: worker
+    <<: *host-database
