@@ -106,3 +106,11 @@ export async function findOriginal(client: PoolClient, userId: string, documentI
   );
   return rows[0];
 }
+
+export async function deleteDocument(client: PoolClient, userId: string, documentId: string) {
+  // The foreign keys remove every version and its original, chunks, and job.
+  const result = await client.query(
+    'DELETE FROM virallens.documents WHERE user_id = $1 AND id = $2', [userId, documentId],
+  );
+  return result.rowCount === 1;
+}

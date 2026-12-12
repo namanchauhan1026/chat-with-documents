@@ -24,6 +24,8 @@ services:
       APP_ORIGIN: "${APP_ORIGIN:-}"
       EMBEDDINGS_CACHE_DIR: /var/cache/virallens/embeddings
       EMBEDDINGS_OFFLINE: "${EMBEDDINGS_OFFLINE:-0}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.1-flash-lite}"
       OLLAMA_URL: "${OLLAMA_URL:-http://host.docker.internal:11434}"
       OLLAMA_MODEL: "${OLLAMA_MODEL:-}"
     extra_hosts:

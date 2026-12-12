@@ -20,6 +20,7 @@
     "test:documents": "node --test tests/documents.test.mjs",
     "test:ingestion": "node --conditions=development --test tests/ingestion.test.mjs",
     "test:layout": "node --conditions=development --test tests/pdf-layout.test.mjs",
+    "eval:chat": "node eval/run.mjs",
     "test:chat": "node --conditions=development --test tests/chat-verification.test.mjs tests/chat.test.mjs"
   },
   "devDependencies": {

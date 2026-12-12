@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { CitationPreview } from './citation-preview';
 import type { Citation } from './citation-preview';
+
+type AnswerMode = 'local' | 'ollama' | 'gemini';
 
 interface ReadyDocument {
   id: string;
@@ -13,7 +15,7 @@ interface ReadyDocument {
 
 interface Answer {
   status: 'answered' | 'partial' | 'not_found';
-  reason?: 'insufficient_evidence' | 'possible_conflict' | 'invalid_evidence' | 'source_changed';
+  reason?: 'insufficient_evidence' | 'possible_conflict' | 'invalid_evidence' | 'source_changed' | 'limited_coverage';
   segments: { text: string; citations: Citation[] }[];
 }
 
@@ -21,10 +23,12 @@ interface Exchange {
   id: number;
   question: string;
   scope: string;
+  documentId?: string;
   answer: Answer;
 }
 
 const answerMessages: Record<NonNullable<Answer['reason']>, string> = {
+  limited_coverage: 'I could only verify part of this PDF. The available excerpts may omit details.',
   insufficient_evidence: 'I couldn’t find enough evidence in the selected documents to answer this question.',
   possible_conflict: 'The documents give conflicting information about this question.',
   invalid_evidence: 'I couldn’t verify an answer against the PDF text.',
@@ -46,13 +50,54 @@ export function ChatPanel({ documents, onSessionExpired }: {
   const [documentId, setDocumentId] = useState('');
   const [question, setQuestion] = useState('');
   const [thread, setThread] = useState<Exchange[]>([]);
+  const [answerMode, setAnswerMode] = useState<AnswerMode>('local');
+  const [answerLocally, setAnswerLocally] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const request = useRef<AbortController>(null);
+  const [previousDocuments, setPreviousDocuments] = useState(documents);
+  const nextExchangeId = useRef(0);
+  const request = useRef<{ controller: AbortController; sources: ReadyDocument[] }>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const selected = documents.find((document) => document.id === documentId);
 
-  useEffect(() => () => request.current?.abort(), []);
+  if (previousDocuments !== documents) {
+    const present = new Set(documents.map(({ id }) => id));
+    setPreviousDocuments(documents);
+    if (previousDocuments.some(({ id }) => !present.has(id))) {
+      setThread(thread.filter(({ documentId, answer }) =>
+        (!documentId || present.has(documentId)) &&
+        answer.segments.every(({ citations }) => citations.every((citation) => present.has(citation.documentId))),
+      ));
+      if (documentId && !present.has(documentId)) {
+        setDocumentId('');
+        setQuestion('');
+      }
+    }
+  }
+
+  useLayoutEffect(() => {
+    const current = request.current;
+    if (current?.sources.some(({ id, versionId }) =>
+      !documents.some((document) => document.id === id && document.versionId === versionId),
+    )) current.controller.abort();
+  }, [documents]);
+
+  useLayoutEffect(() => () => {
+    request.current?.controller.abort();
+    request.current = null;
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/chat/settings', { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const settings: { answerMode?: AnswerMode } = await response.json();
+        if (!controller.signal.aborted && settings.answerMode) setAnswerMode(settings.answerMode);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     const panel = transcript.current;
@@ -69,16 +114,22 @@ export function ChatPanel({ documents, onSessionExpired }: {
     }
 
     const controller = new AbortController();
-    request.current = controller;
+    request.current = { controller, sources: selected ? [selected] : documents };
     setError('');
     setPending(true);
     try {
+      const previousQuestions = thread.filter((exchange) => exchange.documentId === selected?.id)
+        .slice(-2).map((exchange) => exchange.question);
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: prompt, documentId: selected?.id }),
+        body: JSON.stringify({
+          question: prompt, documentId: selected?.id, previousQuestions,
+          answerMode: answerLocally ? 'local' : answerMode,
+        }),
         signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       if (response.status === 401) {
         onSessionExpired();
         return;
@@ -88,18 +139,24 @@ export function ChatPanel({ documents, onSessionExpired }: {
         return;
       }
       const answer: Answer = await response.json();
+      if (controller.signal.aborted) return;
+      const id = nextExchangeId.current++;
       setThread((previous) => [...previous, {
-        id: previous.length,
+        id,
         question: prompt,
         scope: selected?.title ?? 'All ready documents',
+        documentId: selected?.id,
         answer,
       }]);
       setQuestion('');
     } catch {
       if (!controller.signal.aborted) setError('Couldn’t reach the server. Please try again.');
     } finally {
-      request.current = null;
-      if (!controller.signal.aborted) setPending(false);
+      if (request.current?.controller === controller) {
+        request.current = null;
+        if (controller.signal.aborted) setQuestion('');
+        setPending(false);
+      }
     }
   }
 
@@ -151,6 +208,18 @@ export function ChatPanel({ documents, onSessionExpired }: {
             required minLength={3} maxLength={500} rows={2} disabled={pending || !documents.length} />
         </label>
         {error && <p className="text-sm text-red-800" role="alert">{error}</p>}
+        {answerMode !== 'local' && (
+          <div className="space-y-2 text-xs text-muted">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={answerLocally} disabled={pending}
+                onChange={(event) => setAnswerLocally(event.target.checked)} />
+              Answer locally
+            </label>
+            {!answerLocally && (answerMode === 'gemini' ? (
+              <p>Gemini receives your question, recent questions, and PDF excerpts. For a small PDF, this may include all indexed text.</p>
+            ) : <p>Ollama receives your question and selected PDF excerpts.</p>)}
+          </div>
+        )}
         <div className="flex justify-end">
           <button className="primary-button" disabled={pending || !documents.length}>Ask question</button>
         </div>

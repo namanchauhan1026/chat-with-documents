@@ -2,7 +2,7 @@ import { normalizeQuote } from './chat.evidence.ts';
 import type { Evidence } from './chat.evidence.ts';
 import type { RetrievedChunk } from './chat.model.ts';
 
-const explicitUnit = /\s*\(([%$€£µ°\p{L}][\p{L}\dµ°%/²³-]*)\)\s*$/u;
+export const explicitUnit = /\s*\(([%$€£µ°\p{L}][\p{L}\dµ°%/²³-]*)\)\s*$/u;
 const plainNumber = /^[+-]?\s*\d[\d.,]*$/;
 
 function phrase(text: string) {
@@ -13,7 +13,7 @@ function containsPhrase(question: string, label: string) {
   return label.length > 0 && question.includes(` ${label} `);
 }
 
-function cellAnswer(value: string, unit?: string) {
+export function cellAnswer(value: string, unit?: string) {
   if (!unit || !plainNumber.test(value)) return value;
   return /^[$€£]$/.test(unit) ? unit + value : `${value} ${unit}`;
 }

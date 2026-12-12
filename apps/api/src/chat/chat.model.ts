@@ -33,7 +33,7 @@ export async function checkScope(pool: Pool, userId: string, documentId?: string
   });
 }
 
-export async function retrieveChunks(pool: Pool, userId: string, vector: number[], question: string, documentId?: string) {
+export async function retrieveChunks(pool: Pool, userId: string, vector: number[], question: string, documentId?: string, includeRelatedTables = false) {
   return withTransaction(pool, async (client) => {
     await setCurrentUser(client, userId);
     const { rows } = await client.query<RetrievedChunk>(`
@@ -52,7 +52,7 @@ export async function retrieveChunks(pool: Pool, userId: string, vector: number[
         SELECT ' ' || trim(regexp_replace(lower($5), '[^[:alnum:]]+', ' ', 'g')) || ' ' AS words
       )
       (SELECT * FROM scoped WHERE "tableData" IS NULL ORDER BY similarity DESC, "chunkId" LIMIT 10)
-      UNION ALL
+      UNION
       (SELECT scoped.* FROM scoped CROSS JOIN query
        WHERE "tableData" IS NOT NULL
          AND EXISTS (
@@ -66,8 +66,40 @@ export async function retrieveChunks(pool: Pool, userId: string, vector: number[
            )) || ' ') > 0
          )
        ORDER BY similarity DESC, "chunkId" LIMIT 20)
-    `, [userId, JSON.stringify(vector), documentId ?? null, embeddingModel, question]);
+      UNION
+      (SELECT * FROM scoped WHERE $6::boolean AND "tableData" IS NOT NULL
+       ORDER BY similarity DESC, "chunkId" LIMIT 4)
+      ORDER BY similarity DESC, "chunkId"
+    `, [userId, JSON.stringify(vector), documentId ?? null, embeddingModel, question, includeRelatedTables]);
     return rows;
+  });
+}
+
+export async function readDocumentContext(pool: Pool, userId: string, documentId: string) {
+  const excerptLimit = 24;
+  return withTransaction(pool, async (client) => {
+    await setCurrentUser(client, userId);
+    const { rows } = await client.query<RetrievedChunk & { totalChunks: number; hasGaps: boolean }>(`
+      WITH ordered AS (
+        SELECT c.id AS "chunkId", d.id AS "documentId", d.title, v.id AS "versionId",
+               v.version_number AS "versionNumber", c.page_number AS "pageNumber", c.content,
+               c.table_data AS "tableData", 1 AS similarity,
+               count(*) OVER ()::integer AS "totalChunks",
+               (v.parse_report IS NULL
+                 OR coalesce(jsonb_array_length(v.parse_report -> 'pagesWithoutText'), 0) > 0
+                 OR coalesce(jsonb_array_length(v.parse_report -> 'pagesWithUncertainTables'), 0) > 0) AS "hasGaps",
+               ntile($4::integer) OVER (ORDER BY c.ordinal) AS section, c.ordinal
+        FROM virallens.chunks AS c
+        JOIN virallens.document_versions AS v ON v.user_id = c.user_id AND v.id = c.version_id
+        JOIN virallens.documents AS d ON d.user_id = v.user_id AND d.id = v.document_id
+        WHERE c.user_id = $1 AND d.id = $2 AND c.embedding_model = $3
+          AND v.status = 'ready' AND v.is_active
+      )
+      SELECT DISTINCT ON (section) * FROM ordered ORDER BY section, ordinal
+    `, [userId, documentId, embeddingModel, excerptLimit]);
+    const first = rows[0];
+    const complete = Boolean(first && !first.hasGaps && first.totalChunks === rows.length);
+    return { chunks: rows, complete };
   });
 }
 

@@ -4,9 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { Pool } from 'pg';
+import { withTransaction } from '../apps/api/src/database.ts';
 import { createChatService } from '../apps/api/src/chat/chat.service.ts';
 import { extractAnswer } from '../apps/api/src/chat/chat.evidence.ts';
-import { publishResult } from '../apps/worker/src/ingestion/jobs.model.ts';
+import { loadOriginal, publishResult } from '../apps/worker/src/ingestion/jobs.model.ts';
 import { createPdf } from './fixtures/pdf.mjs';
 
 const baseUrl = new URL(process.env.APP_URL ?? 'http://127.0.0.1:3000');
@@ -80,7 +81,7 @@ async function askRefundQuestion(user, documentId) {
   const response = await api('chat', {
     method: 'POST',
     headers: { Origin: origin, Cookie: user.cookie, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question: refundQuestion, documentId }),
+    body: JSON.stringify({ question: refundQuestion, documentId, answerMode: 'local' }),
   });
   assert.equal(response.status, 200);
   return response.json();
@@ -297,4 +298,127 @@ test('replaces a PDF atomically and fences superseded worker claims', async (t) 
     `, [owner.id, [original.versionId, pending.replacement.versionId]]);
     assert.equal(older.rows[0].count, 0, `retired ${table} should be purged`);
   }
+});
+
+async function seedUnfinishedVersion(admin, userId, bytes, status, existingDocumentId) {
+  const documentId = existingDocumentId ?? randomUUID();
+  const versionId = randomUUID();
+  const id = randomUUID();
+  const token = status === 'processing' ? randomUUID() : null;
+  const attempt = token ? 1 : 0;
+
+  await withTransaction(admin, async (client) => {
+    if (!existingDocumentId) {
+      await client.query('INSERT INTO virallens.documents (id, user_id, title) VALUES ($1, $2, $3)',
+        [documentId, userId, `Synthetic ${status}.pdf`]);
+    }
+    await client.query(`
+      INSERT INTO virallens.document_versions (id, user_id, document_id, version_number, sha256, status)
+      VALUES ($1, $2, $3, $4, $5, $6)
+    `, [versionId, userId, documentId, existingDocumentId ? 2 : 1,
+      createHash('sha256').update(bytes).digest('hex'), status]);
+    await client.query('INSERT INTO virallens.document_files (version_id, user_id, bytes) VALUES ($1, $2, $3)',
+      [versionId, userId, bytes]);
+    await client.query(`
+      INSERT INTO virallens.ingestion_jobs
+        (id, user_id, version_id, status, attempts, claim_token, lease_expires_at, available_at)
+      VALUES ($1, $2, $3, $4, $5, $6,
+        CASE WHEN $6::uuid IS NULL THEN NULL ELSE now() + interval '4 minutes' END, now() + interval '1 hour')
+    `, [id, userId, versionId, status, attempt, token]);
+  });
+  return { documentId, job: { id, userId, versionId, token, attempt } };
+}
+
+function removeDocument(user, documentId, requestOrigin = origin) {
+  const headers = { Origin: requestOrigin };
+  if (user) headers.Cookie = user.cookie;
+  return api(`documents/${documentId}`, { method: 'DELETE', headers });
+}
+
+async function assertDocumentGone(admin, user, documentId, versionIds) {
+  const { rows: [counts] } = await admin.query(`
+    SELECT
+      (SELECT count(*)::int FROM virallens.documents WHERE user_id = $1 AND id = $2) AS documents,
+      (SELECT count(*)::int FROM virallens.document_versions WHERE user_id = $1 AND document_id = $2) AS versions,
+      (SELECT count(*)::int FROM virallens.document_files WHERE user_id = $1 AND version_id = ANY($3::uuid[])) AS originals,
+      (SELECT count(*)::int FROM virallens.chunks WHERE user_id = $1 AND version_id = ANY($3::uuid[])) AS chunks,
+      (SELECT count(*)::int FROM virallens.ingestion_jobs WHERE user_id = $1 AND version_id = ANY($3::uuid[])) AS jobs
+  `, [user.id, documentId, versionIds]);
+  assert.deepEqual(counts, { documents: 0, versions: 0, originals: 0, chunks: 0, jobs: 0 });
+  assert.equal(await listDocument(user, documentId), undefined);
+  for (const versionId of versionIds) {
+    const response = await api(`documents/${documentId}/versions/${versionId}/file`, { headers: { Cookie: user.cookie } });
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  }
+}
+
+test('deletes ready, queued, and processing PDFs without returning or restoring their evidence', async (t) => {
+  const admin = poolFrom('TEST_DATABASE_ADMIN_URL');
+  const runtime = poolFrom('TEST_DATABASE_URL');
+  const worker = poolFrom('TEST_WORKER_DATABASE_URL');
+  const emails = [`delete-${randomUUID()}@example.test`, `delete-other-${randomUUID()}@example.test`];
+  t.after(async () => {
+    try {
+      await admin.query('DELETE FROM virallens.accounts WHERE email = ANY($1)', [emails]);
+    } finally {
+      await Promise.all([admin.end(), runtime.end(), worker.end()]);
+    }
+  });
+  const owner = await signUp(emails[0]);
+  const other = await signUp(emails[1]);
+  const quote = 'The Red Fern observatory gate access code is 9274.';
+  const question = 'What is the Red Fern observatory gate access code?';
+  const visible = await upload(owner, createPdf([quote]), 'Red Fern.pdf');
+  const unrelated = await upload(owner, createPdf(['The sourdough starter takes six hours to rise.']), 'Bread.pdf');
+  await Promise.all([waitForStatus(owner, visible.id, 'ready'), waitForStatus(owner, unrelated.id, 'ready')]);
+
+  const bytes = createPdf(['Reserved replacement content.']);
+  const pending = await seedUnfinishedVersion(admin, owner.id, bytes, 'queued', visible.id);
+  assert.equal((await listDocument(owner, visible.id)).replacement.status, 'queued');
+  assert.equal((await removeDocument(undefined, visible.id)).status, 401);
+  assert.equal((await removeDocument(other, visible.id)).status, 404);
+  assert.equal((await removeDocument(owner, visible.id, 'https://untrusted.example')).status, 403);
+  assert.equal((await removeDocument(owner, 'invalid')).status, 404);
+
+  const { rows: [source] } = await admin.query(
+    'SELECT embedding::text FROM virallens.chunks WHERE user_id = $1 AND version_id = $2', [owner.id, visible.versionId],
+  );
+  const embed = async () => JSON.parse(source.embedding);
+  const search = createChatService(runtime, { embed, generate: async (_question, evidence) => extractAnswer(evidence) });
+  const before = await search(owner.id, { question });
+  assert.equal(before.answer.segments[0].text, quote);
+  const inFlight = createChatService(runtime, {
+    embed,
+    generate: async (_question, evidence) => {
+      assert.equal(evidence[0].quote, quote);
+      const response = await removeDocument(owner, visible.id);
+      assert.equal(response.status, 204);
+      assert.equal(response.headers.get('cache-control'), 'private, no-store');
+      return extractAnswer(evidence);
+    },
+  });
+  const staleAnswer = await inFlight(owner.id, { question, documentId: visible.id });
+  assert.deepEqual(staleAnswer.answer, { status: 'not_found', reason: 'source_changed', segments: [] });
+  await assertDocumentGone(admin, owner, visible.id, [visible.versionId, pending.job.versionId]);
+  assert.equal((await search(owner.id, { question })).answer.status, 'not_found');
+  assert.equal((await search(owner.id, { question, documentId: visible.id })).httpStatus, 404);
+  assert.equal((await removeDocument(owner, visible.id)).status, 404);
+
+  const queued = await seedUnfinishedVersion(admin, owner.id, bytes, 'queued');
+  assert.equal((await listDocument(owner, queued.documentId)).status, 'queued');
+  assert.equal((await removeDocument(owner, queued.documentId)).status, 204);
+  await assertDocumentGone(admin, owner, queued.documentId, [queued.job.versionId]);
+
+  const processing = await seedUnfinishedVersion(admin, owner.id, bytes, 'processing');
+  assert.equal((await listDocument(owner, processing.documentId)).status, 'processing');
+  assert.deepEqual(await loadOriginal(worker, processing.job), bytes);
+  assert.equal((await removeDocument(owner, processing.documentId)).status, 204);
+  await assertDocumentGone(admin, owner, processing.documentId, [processing.job.versionId]);
+  const published = await publishResult(worker, processing.job, {
+    ok: true, report: { pageCount: 1 }, chunks: [{ pageNumber: 1, content: quote, embedding: await embed() }],
+  });
+  assert.equal(published, false);
+  await assertDocumentGone(admin, owner, processing.documentId, [processing.job.versionId]);
+  assert.equal((await listDocument(owner, unrelated.id)).status, 'ready');
 });

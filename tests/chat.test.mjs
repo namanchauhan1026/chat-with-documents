@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { Pool } from 'pg';
+import { createGeminiChat } from '../apps/api/src/chat/gemini-chat.ts';
 import { createChatService } from '../apps/api/src/chat/chat.service.ts';
 import { extractAnswer } from '../apps/api/src/chat/chat.evidence.ts';
 import { createPdf } from './fixtures/pdf.mjs';
@@ -63,7 +64,7 @@ async function waitUntilReady(user, ids) {
 function chat(user, input, requestOrigin = origin) {
   const headers = { Origin: requestOrigin, 'Content-Type': 'application/json' };
   if (user) headers.Cookie = user.cookie;
-  return api('chat', { method: 'POST', headers, body: JSON.stringify(input) });
+  return api('chat', { method: 'POST', headers, body: JSON.stringify({ answerMode: 'local', ...input }) });
 }
 
 test('chat returns verified evidence from active files and keeps tenants separate', async (t) => {
@@ -189,6 +190,44 @@ test('chat returns verified evidence from active files and keeps tenants separat
     assert.deepEqual(indexed.parseReport, { pageCount: 36, pagesWithoutText: [1], pagesWithUncertainTables: [36] });
   });
 
+  await t.test('Gemini retrieves the understood question within scope and answers from the cited plan list', async () => {
+    const quote = 'We offer the following plans: Starter, Growth, and Enterprise.';
+    const policy = await upload(owner, 'Subscriptions', createPdf([quote]));
+    await waitUntilReady(owner, [policy.id]);
+    let calls = 0;
+    const gemini = createGeminiChat('test-key', 'test-model', async (_url, request) => {
+      const input = JSON.parse(JSON.parse(request.body).contents[0].parts[0].text);
+      let output;
+      if (++calls === 1) {
+        assert.equal(input.question, 'how much plan in are there');
+        output = { searchQuestion: 'How many subscription plans does the document offer?' };
+      } else if (calls === 2) {
+        assert.equal(input.sources.length, 1);
+        assert.equal(input.sources[0].text, quote);
+        output = { status: 'answered', segments: [{
+          text: '', countedItems: ['Starter', 'Growth', 'Enterprise'],
+          citations: [{ sourceId: input.sources[0].sourceId, quote }],
+        }] };
+      } else {
+        output = { supportedSegments: [1] };
+      }
+      return Response.json({ candidates: [{ finishReason: 'STOP',
+        content: { parts: [{ text: JSON.stringify(output) }] } }] });
+    });
+    const service = createChatService(runtime, { gemini });
+    const input = { question: 'how much plan in are there', documentId: policy.id };
+    assert.deepEqual(await service(other.id, input), { error: 'not_found', httpStatus: 404 });
+    assert.equal(calls, 0);
+    const { answer } = await service(owner.id, input);
+    assert.equal(calls, 3);
+    assert.equal(answer.status, 'answered');
+    assert.equal(answer.segments[0].text, 'The document lists 3: Starter, Growth, Enterprise.');
+    const [citation] = answer.segments[0].citations;
+    assert.equal(citation.quote, quote);
+    assert.equal(citation.documentId, policy.id);
+    assert.equal(citation.pageNumber, 1);
+  });
+
   await t.test('rechecks active sources after generation and distinguishes provider outages', async () => {
     const { rows } = await admin.query(
       'SELECT embedding::text FROM virallens.chunks WHERE user_id = $1 AND version_id = $2',
@@ -214,4 +253,82 @@ test('chat returns verified evidence from active files and keeps tenants separat
     assert.deepEqual(stale.answer, { status: 'not_found', reason: 'source_changed', segments: [] });
     assert.equal((await (await chat(owner, { question, documentId: original.id })).json()).status, 'not_found');
   });
+});
+
+test('whole-document Gemini answers bypass passage similarity and preserve page and account scope', async (t) => {
+  const admin = poolFrom('TEST_DATABASE_ADMIN_URL');
+  const runtime = poolFrom('TEST_DATABASE_URL');
+  const suffix = randomUUID();
+  const emails = [`overview-owner-${suffix}@example.test`, `overview-other-${suffix}@example.test`];
+  t.after(async () => {
+    try {
+      await admin.query('DELETE FROM virallens.accounts WHERE email = ANY($1)', [emails]);
+    } finally {
+      await Promise.all([admin.end(), runtime.end()]);
+    }
+  });
+  const owner = await signUp(emails[0]);
+  const other = await signUp(emails[1]);
+  const pages = [
+    'This quotation covers wedding photography and videos.',
+    'Available options: Standard and Deluxe.',
+    'The final option is Signature.',
+  ];
+  const file = await upload(owner, 'Wedding quotation', createPdf(pages));
+  await waitUntilReady(owner, [file.id]);
+  const gemini = createGeminiChat('test-key', 'test-model', async (_url, request) => {
+    const input = JSON.parse(JSON.parse(request.body).contents[0].parts[0].text);
+    let output;
+    if (input.previousQuestions) {
+      assert.equal(input.selectedDocument, true);
+      output = { searchQuestion: input.question };
+    } else if (input.sources) {
+      assert.equal(input.documentCoverage.complete, true);
+      assert.deepEqual(input.sources.map(({ text }) => text), pages);
+      const inventory = input.documentCoverage.kind === 'inventory';
+      const sources = inventory ? input.sources.slice(1) : input.sources.slice(0, 1);
+      output = { status: 'answered', segments: [{
+        text: inventory ? '' : 'It is a wedding photo and video quotation.',
+        countedItems: inventory ? ['Standard', 'Deluxe', 'Signature'] : [],
+        citations: sources.map(({ sourceId, text }) => ({ sourceId, quote: text })),
+      }] };
+    } else {
+      if (input.documentCoverage.kind === 'inventory') {
+        assert.deepEqual(input.availableSources.map(({ page }) => page), [1, 2, 3]);
+      }
+      output = { supportedSegments: [1] };
+    }
+    return Response.json({ candidates: [{ finishReason: 'STOP',
+      content: { parts: [{ text: JSON.stringify(output) }] } }] });
+  });
+  const service = createChatService(runtime, {
+    gemini,
+    embed: () => assert.fail('A whole-document question should not depend on vector similarity'),
+  });
+  const question = 'what is this doc about ?';
+  const overview = await service(owner.id, { question, documentId: file.id });
+  assert.equal(overview.answer.status, 'answered');
+  assert.equal(overview.answer.segments[0].citations[0].pageNumber, 1);
+  const count = await service(owner.id, {
+    question: 'how many plans are there in this doc', documentId: file.id, previousQuestions: [question],
+  });
+  assert.equal(count.answer.segments[0].text, 'The document lists 3: Standard, Deluxe, Signature.');
+  assert.deepEqual(count.answer.segments[0].citations.map(({ pageNumber }) => pageNumber), [2, 3]);
+  const { rows: [source] } = await admin.query(
+    'SELECT embedding::text FROM virallens.chunks WHERE user_id = $1 AND version_id = $2 AND page_number = 1',
+    [owner.id, file.versionId],
+  );
+  const local = createChatService(runtime, {
+    gemini: {
+      interpret: () => assert.fail('A local question must not reach Gemini'),
+      answer: () => assert.fail('A local answer must not reach Gemini'),
+    },
+    generate: () => assert.fail('A local question must not reach Ollama'),
+    embed: async () => JSON.parse(source.embedding),
+  });
+  const localAnswer = await local(owner.id, {
+    question: 'What photography does the quotation cover?', documentId: file.id, answerMode: 'local',
+  });
+  assert.equal(localAnswer.answer.segments[0].text, pages[0]);
+  assert.deepEqual(await service(other.id, { question, documentId: file.id }), { error: 'not_found', httpStatus: 404 });
 });

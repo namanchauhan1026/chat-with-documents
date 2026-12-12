@@ -7,6 +7,7 @@ import type { AuthenticatedLocals, AuthMiddleware } from '../auth/auth.middlewar
 import { createDocumentsController } from './documents.controller.ts';
 import { createDocumentsService } from './documents.service.ts';
 import { maxPdfBytes } from './documents.validators.ts';
+import { limitConcurrentUploads } from './upload-capacity.ts';
 
 const fileUpload = multer({
   storage: multer.memoryStorage(),
@@ -49,14 +50,17 @@ export function createDocumentsRouter(pool: Pool, auth: AuthMiddleware) {
     validate: { xForwardedForHeader: false },
   });
 
+  const requireUploadCapacity = limitConcurrentUploads(3);
+
   router.use((_request, response, next) => {
     response.set('Cache-Control', 'private, no-store');
     next();
   });
   router.use(auth.requireUser);
   router.get('/', controller.list);
-  router.post('/', auth.requireSameOrigin, limitUploads, readPdf, controller.upload);
-  router.post('/:id/versions', auth.requireSameOrigin, limitUploads, readPdf, controller.replace);
+  router.post('/', auth.requireSameOrigin, limitUploads, requireUploadCapacity, readPdf, controller.upload);
+  router.post('/:id/versions', auth.requireSameOrigin, limitUploads, requireUploadCapacity, readPdf, controller.replace);
+  router.delete('/:id', auth.requireSameOrigin, controller.remove);
   router.get('/:id/versions/:versionId/file', controller.download);
 
   return router;

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { extractAnswer, selectEvidence, topicWords, verifyAnswer } from '../apps/api/src/chat/chat.evidence.ts';
 import { createAnswerGenerator } from '../apps/api/src/chat/chat.generator.ts';
+import { createGeminiChat } from '../apps/api/src/chat/gemini-chat.ts';
 import { selectSemanticEvidence } from '../apps/api/src/chat/semantic-evidence.ts';
 
 const source = {
@@ -108,4 +109,102 @@ test('sends delimited data to the optional Ollama endpoint and handles malformed
   assert.deepEqual(await generate(question, evidence), draft);
   responseContent = 'not a JSON draft';
   assert.equal(await generate(question, evidence), undefined);
+});
+
+function geminiReply(value) {
+  return Response.json({
+    candidates: [{
+      finishReason: 'STOP', content: { parts: [{ thought: true, text: 'hidden thought' }, { text: JSON.stringify(value) }] },
+    }],
+  });
+}
+
+test('interprets a follow-up and computes a count from exact cited names', async () => {
+  const calls = [];
+  const quote = 'We offer the following plans: Starter, Growth, and Enterprise.';
+  const question = 'how much plan in are there';
+  const previous = ['Tell me about the subscription options.'];
+  const provider = createGeminiChat('test-key', 'test-model', async (url, request) => {
+    assert.equal(url.href, 'https://generativelanguage.googleapis.com/v1beta/models/test-model:generateContent');
+    assert.equal(request.headers['x-goog-api-key'], 'test-key');
+    const body = JSON.parse(request.body);
+    assert.equal(body.tools, undefined);
+    assert.equal(body.generationConfig.responseMimeType, 'application/json');
+    assert.ok(body.generationConfig.responseJsonSchema.properties);
+    const input = JSON.parse(body.contents[0].parts[0].text);
+    calls.push(input);
+    if (calls.length === 1) return geminiReply({ searchQuestion: 'How many subscription plans are offered?' });
+    if (calls.length === 2) return geminiReply({
+      status: 'answered', segments: [{ text: '', countedItems: ['Starter', 'Growth', 'Enterprise'],
+        citations: [{ sourceId: input.sources[0].sourceId, quote }] }],
+    });
+    return geminiReply({ supportedSegments: [1] });
+  });
+  const searchQuestion = await provider.interpret(question, previous);
+  assert.deepEqual(calls[0], { question, previousQuestions: previous });
+  const answer = await provider.answer(question, searchQuestion, [{ ...source, content: quote }]);
+  assert.equal(answer.status, 'answered');
+  assert.equal(answer.segments[0].text, 'The document lists 3: Starter, Growth, Enterprise.');
+  assert.equal(answer.segments[0].citations[0].quote, quote);
+  assert.equal(calls[1].searchQuestion, 'How many subscription plans are offered?');
+  assert.equal(JSON.stringify(calls[1]).includes(source.documentId), false);
+  assert.equal(calls[2].segments[0].evidence[0].quote, quote);
+});
+
+test('checks synthesized answers and rejects a wrong value, quote, or source before review', async () => {
+  const quote = 'Customers can request a refund within 30 days of purchase.';
+  const segments = [
+    { text: 'Request your refund within 30 days of buying the item.', quote, sourceId: 1 },
+    { text: 'You have 60 days to ask for a refund.', quote, sourceId: 1 },
+    { text: 'A refund takes 30 days to arrive.', quote, sourceId: 1 },
+    { text: 'Returns take 30 days.', quote: 'Returns take 30 days.', sourceId: 99 },
+  ];
+  let calls = 0;
+  const provider = createGeminiChat('test-key', 'test-model', async (_url, request) => {
+    if (++calls === 1) return geminiReply({
+      status: 'answered', segments: segments.map(({ text, quote, sourceId }) => ({
+        text, countedItems: [], citations: [{ sourceId, quote }],
+      })),
+    });
+    const body = JSON.parse(request.body);
+    const input = JSON.parse(body.contents[0].parts[0].text);
+    assert.deepEqual(input.segments.map(({ id }) => id), [1, 3]);
+    return geminiReply({ supportedSegments: [1] });
+  });
+  const answer = await provider.answer(question, question, [source]);
+  assert.equal(answer.status, 'partial');
+  assert.equal(answer.segments[0].text, segments[0].text);
+  assert.equal(answer.segments[0].citations[0].quote, quote);
+  assert.equal(answer.segments.length, 1);
+});
+
+test('abstains when a cited list is incomplete even if the names are real', async () => {
+  const quote = 'Examples of our plans include Starter and Growth.';
+  const provider = createGeminiChat('test-key', 'test-model', async (_url, request) => {
+    const { contents } = JSON.parse(request.body);
+    const input = JSON.parse(contents[0].parts[0].text);
+    return Array.isArray(input.sources) ? geminiReply({
+      status: 'answered', segments: [{ text: '', countedItems: ['Starter', 'Growth'],
+        citations: [{ sourceId: 1, quote }] }],
+    }) : geminiReply({ supportedSegments: [] });
+  });
+  const answer = await provider.answer('How many plans?', 'How many plans?', [{ ...source, content: quote }]);
+  assert.deepEqual(answer, { status: 'not_found', reason: 'invalid_evidence', segments: [] });
+});
+
+test('marks document summaries partial when the index could only supply a sample', async () => {
+  const provider = createGeminiChat('test-key', 'test-model', async (_url, request) => {
+    const input = JSON.parse(JSON.parse(request.body).contents[0].parts[0].text);
+    assert.deepEqual(input.documentCoverage, { kind: 'overview', complete: false });
+    return input.sources ? geminiReply({
+      status: 'answered', segments: [{ text: 'The policy explains refund requests.', countedItems: [],
+        citations: [{ sourceId: 1, quote: 'Customers can request a refund within 30 days of purchase.' }] }],
+    }) : geminiReply({ supportedSegments: [1] });
+  });
+  const answer = await provider.answer('What is this about?', 'Summarize the selected PDF',
+    [{ ...source, similarity: 0 }], { kind: 'overview', complete: false },
+  );
+  assert.equal(answer.status, 'partial');
+  assert.equal(answer.reason, 'limited_coverage');
+  assert.equal(answer.segments[0].citations[0].pageNumber, source.pageNumber);
 });

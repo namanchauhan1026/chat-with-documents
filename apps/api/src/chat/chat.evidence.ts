@@ -29,7 +29,7 @@ export interface Citation {
 
 export interface Answer {
   status: 'answered' | 'partial' | 'not_found';
-  reason?: 'insufficient_evidence' | 'possible_conflict' | 'invalid_evidence' | 'source_changed';
+  reason?: 'insufficient_evidence' | 'possible_conflict' | 'invalid_evidence' | 'source_changed' | 'limited_coverage';
   segments: { text: string; citations: Citation[] }[];
 }
 

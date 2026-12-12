@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ChatPanel } from './chat-panel';
 
@@ -53,6 +53,7 @@ const uploadErrors: Record<string, string> = {
   invalid_pdf: 'That file does not appear to be a PDF.',
   file_too_large: 'The PDF must be 25 MiB or smaller.',
   too_many_uploads: 'Too many upload attempts. Wait a minute and try again.',
+  uploads_busy: 'The server is handling other uploads. Try again in a few seconds.',
 };
 
 async function fetchDocuments(onSessionExpired: () => void, signal?: AbortSignal) {
@@ -71,6 +72,12 @@ export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () =
   const [uploadError, setUploadError] = useState('');
   const [replaceId, setReplaceId] = useState<string>();
   const [replaceError, setReplaceError] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<DocumentItem>();
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [deleteMessage, setDeleteMessage] = useState('');
+  const busy = uploading || deleting;
+
   const hasPendingDocuments = documents.some((document) => isPending(document) || isPending(document.replacement));
 
   useEffect(() => {
@@ -83,7 +90,7 @@ export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () =
   }, [onSessionExpired]);
 
   useEffect(() => {
-    if (uploading || loading) return;
+    if (busy || loading) return;
     const controller = new AbortController();
     let requesting = false;
 
@@ -107,7 +114,7 @@ export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () =
       window.removeEventListener('focus', poll);
       controller.abort();
     };
-  }, [hasPendingDocuments, uploading, loading, onSessionExpired]);
+  }, [hasPendingDocuments, busy, loading, onSessionExpired]);
 
   async function refresh() {
     setLoading(true);
@@ -154,6 +161,30 @@ export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () =
     }
   }
 
+  async function deletePdf() {
+    if (!deleteTarget || busy) return;
+    const { id } = deleteTarget;
+    setDeleting(true);
+    setDeleteError('');
+    setDeleteMessage('');
+    try {
+      const response = await fetch(`/api/documents/${id}`, { method: 'DELETE' });
+      if (response.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      if (!response.ok && response.status !== 404) throw new Error('Delete failed');
+      setDocuments((items) => items.filter((item) => item.id !== id));
+      setReplaceId((current) => current === id ? undefined : current);
+      setDeleteTarget(undefined);
+      setDeleteMessage(response.status === 404 ? 'The PDF is already unavailable.' : 'PDF deleted.');
+    } catch {
+      setDeleteError('Couldn’t delete this PDF. Please try again.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   const readyDocuments = documents.filter(({ status }) => status === 'ready');
 
   return (
@@ -161,18 +192,19 @@ export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () =
       <section className="panel p-4 sm:p-5" aria-labelledby="documents-heading">
         <div className="flex items-center justify-between gap-3">
           <h2 id="documents-heading" className="text-lg font-semibold tracking-tight">Your documents</h2>
-          <button className="quiet-button" type="button" onClick={refresh} disabled={loading || uploading}>
+          <button className="quiet-button" type="button" onClick={refresh} disabled={loading || busy}>
             Refresh
           </button>
         </div>
         <form className="mt-4 space-y-3 rounded-xl border border-dashed border-line bg-paper p-3" onSubmit={upload}>
-          <PdfInput label="Select a PDF" disabled={uploading} />
-          <button className="primary-button w-full" disabled={loading || uploading}>
+          <PdfInput label="Select a PDF" disabled={busy} />
+          <button className="primary-button w-full" disabled={loading || busy}>
             {uploading ? 'Uploading…' : 'Upload PDF'}
           </button>
         </form>
         {uploadError && <p className="mt-3 text-sm text-red-800" role="alert">{uploadError}</p>}
         {loadError && <p className="mt-3 text-sm text-red-800" role="alert">{loadError}</p>}
+        {deleteMessage && <p className="mt-3 text-sm text-leaf" role="status">{deleteMessage}</p>}
         {loading && <p className="mt-4 text-sm text-muted" role="status">Loading documents…</p>}
         {!loading && !loadError && documents.length === 0 && (
           <p className="mt-4 text-sm text-muted">Upload a PDF to get started.</p>
@@ -205,25 +237,35 @@ export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () =
                 {document.replacement && <ReplacementStatus version={document.replacement} />}
                 {replaceId === document.id ? (
                   <form className="mt-3 space-y-2 rounded-lg bg-paper p-2.5" onSubmit={(event) => upload(event, document.id)}>
-                    <PdfInput label="Select a replacement PDF" disabled={uploading} />
+                    <PdfInput label="Select a replacement PDF" disabled={busy} />
                     {replaceError && <p className="text-xs text-red-800" role="alert">{replaceError}</p>}
                     <div className="flex flex-wrap gap-2">
-                      <button className="primary-button" disabled={uploading || loading}>Upload replacement</button>
+                      <button className="primary-button" disabled={busy || loading}>Upload replacement</button>
                       <button className="quiet-button" type="button" disabled={uploading} onClick={() => setReplaceId(undefined)}>
                         Cancel
                       </button>
                     </div>
                   </form>
                 ) : (
-                  <button className="text-link mt-2 text-xs disabled:opacity-65" type="button"
-                    disabled={uploading || isPending(document) || isPending(document.replacement)}
-                    aria-label={`Replace PDF for ${document.title}`}
-                    onClick={() => {
-                      setReplaceError('');
-                      setReplaceId(document.id);
-                    }}>
-                    Replace PDF
-                  </button>
+                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
+                    <button className="text-link text-xs disabled:opacity-65" type="button"
+                      disabled={busy || isPending(document) || isPending(document.replacement)}
+                      aria-label={`Replace PDF for ${document.title}`}
+                      onClick={() => {
+                        setReplaceError('');
+                        setReplaceId(document.id);
+                      }}>
+                      Replace PDF
+                    </button>
+                    <button className="text-xs font-semibold text-red-800 underline underline-offset-4 disabled:opacity-65"
+                      type="button" disabled={busy || loading} aria-label={`Delete PDF for ${document.title}`}
+                      onClick={() => {
+                        setDeleteError('');
+                        setDeleteTarget(document);
+                      }}>
+                      Delete PDF
+                    </button>
+                  </div>
                 )}
               </li>
             ))}
@@ -234,7 +276,49 @@ export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () =
         )}
       </section>
       <ChatPanel documents={readyDocuments} onSessionExpired={onSessionExpired} />
+      {deleteTarget && (
+        <DeleteDocumentDialog title={deleteTarget.title} deleting={deleting} error={deleteError}
+          onCancel={() => setDeleteTarget(undefined)} onConfirm={deletePdf} />
+      )}
     </div>
+  );
+}
+
+function DeleteDocumentDialog({ title, deleting, error, onCancel, onConfirm }: {
+  title: string;
+  deleting: boolean;
+  error: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  return (
+    <dialog ref={dialog} className="panel m-auto w-[calc(100%-2rem)] max-w-md p-5 backdrop:bg-ink/40"
+      aria-labelledby="delete-document-title" aria-describedby="delete-document-description"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!deleting) onCancel();
+      }}>
+      <h2 id="delete-document-title" className="text-lg font-semibold">Delete PDF permanently?</h2>
+      <p id="delete-document-description" className="mt-2 break-words text-sm text-muted">
+        <strong>{title}</strong> and all its versions and search data will be deleted.
+      </p>
+      {error && <p className="mt-3 text-sm text-red-800" role="alert">{error}</p>}
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
+        <button className="quiet-button" type="button" disabled={deleting} onClick={onCancel} autoFocus>Cancel</button>
+        <button className="rounded-xl bg-red-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-900 disabled:opacity-65"
+          type="button" disabled={deleting} onClick={onConfirm}>
+          {deleting ? 'Deleting…' : 'Delete permanently'}
+        </button>
+      </div>
+    </dialog>
   );
 }
 

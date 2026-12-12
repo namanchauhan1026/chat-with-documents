@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { test } from 'node:test';
+import express from 'express';
 import { Pool } from 'pg';
+import { createAuthMiddleware } from '../apps/api/src/auth/auth.middleware.ts';
+import { createAuthRouter } from '../apps/api/src/auth/auth.routes.ts';
+import { createAuthService } from '../apps/api/src/auth/auth.service.ts';
 import { setCurrentUser, withTransaction } from '../apps/api/src/database.ts';
 
 const baseUrl = new URL(process.env.APP_URL ?? 'http://127.0.0.1:3000');
@@ -37,6 +42,7 @@ async function signUp(email) {
   assert.match(cookie, /; HttpOnly/i);
   assert.match(cookie, /; SameSite=Lax/i);
   if (origin.startsWith('https://')) assert.match(cookie, /; Secure/i);
+  else assert.doesNotMatch(cookie, /; Secure/i);
   const session = cookie.split(';')[0];
   const token = session.split('=')[1];
   return { ...user, cookie: session, digest: createHash('sha256').update(token).digest('hex') };
@@ -103,6 +109,12 @@ test('auth routes and PostgreSQL roles keep accounts separate', async (t) => {
   await t.test('checks RLS with the runtime role and a reused pooled connection', async () => {
     await assert.rejects(api.query('SELECT email FROM virallens.accounts'), { code: '42501' });
     await assert.rejects(worker.query('SELECT user_id FROM virallens.sessions'), { code: '42501' });
+    const { rows: [permissions] } = await worker.query(`
+      SELECT has_column_privilege(current_user, 'virallens.document_versions', 'is_active', 'UPDATE') AS "canActivate",
+             has_column_privilege(current_user, 'virallens.document_versions', 'status', 'UPDATE') AS "canReportStatus",
+             has_table_privilege(current_user, 'virallens.documents', 'DELETE') AS "canDeleteDocuments"
+    `);
+    assert.deepEqual(permissions, { canActivate: false, canReportStatus: true, canDeleteDocuments: false });
 
     const unscoped = await api.query('SELECT pg_backend_pid() AS pid');
     const backend = unscoped.rows[0].pid;
@@ -131,6 +143,37 @@ test('auth routes and PostgreSQL roles keep accounts separate', async (t) => {
       const { rows } = await client.query('SELECT user_id, pg_backend_pid() AS pid FROM virallens.sessions');
       assert.deepEqual(rows, [{ user_id: second.id, pid: backend }]);
     });
+  });
+
+  await t.test('adds Secure to cookies for a configured HTTPS frontend origin', async () => {
+    const httpsOrigin = 'https://reviewer.example.test';
+    const previous = process.env.APP_ORIGIN;
+    const app = express();
+    try {
+      process.env.APP_ORIGIN = httpsOrigin;
+      const auth = createAuthService(api);
+      app.use('/api/auth', createAuthRouter(auth, createAuthMiddleware(auth).requireSameOrigin));
+    } finally {
+      if (previous === undefined) delete process.env.APP_ORIGIN;
+      else process.env.APP_ORIGIN = previous;
+    }
+    const listener = app.listen(0, '127.0.0.1');
+    try {
+      await once(listener, 'listening');
+      const response = await fetch(`http://127.0.0.1:${listener.address().port}/api/auth/login`, {
+        method: 'POST',
+        headers: { Origin: httpsOrigin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: first.email, password }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).user.id, first.id);
+      assert.match(response.headers.get('set-cookie'), /; Secure/i);
+      assert.match(response.headers.get('set-cookie'), /; HttpOnly/i);
+    } finally {
+      listener.close();
+      await once(listener, 'close');
+    }
   });
 
   await t.test('logs in, revokes a session on logout, and rejects expired sessions', async () => {

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { Pool } from 'pg';
+import { limitConcurrentUploads } from '../apps/api/src/documents/upload-capacity.ts';
 import { setCurrentUser, withTransaction } from '../apps/api/src/database.ts';
 
 const baseUrl = new URL(process.env.APP_URL ?? 'http://127.0.0.1:3000');
@@ -177,4 +179,33 @@ test('PDF uploads queue ingestion and keep original files private', async (t) =>
     assert.ok(limited);
     assert.equal((await upload(other, pdf)).status, 201);
   });
+});
+
+test('upload admission releases one slot on completion or disconnect', () => {
+  const admit = limitConcurrentUploads(2);
+  function attempt() {
+    const response = Object.assign(new EventEmitter(), {
+      headers: new Map(),
+      set(key, value) { this.headers.set(key, value); return this; },
+      status(code) { this.code = code; return this; },
+      json(payload) { this.payload = payload; },
+    });
+    admit({}, response, () => { response.admitted = true; });
+    return response;
+  }
+  const first = attempt();
+  const second = attempt();
+  assert.equal(first.admitted, true);
+  assert.equal(second.admitted, true);
+  const denied = attempt();
+  assert.equal(denied.code, 503);
+  assert.equal(denied.headers.get('Retry-After'), '5');
+  assert.deepEqual(denied.payload, { error: 'uploads_busy' });
+  first.emit('finish');
+  first.emit('close');
+  const third = attempt();
+  assert.equal(third.admitted, true);
+  assert.equal(attempt().code, 503);
+  second.emit('close');
+  assert.equal(attempt().admitted, true);
 });

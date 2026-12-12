@@ -8,20 +8,13 @@ Run the commands below from the directory containing this README. Choose the set
 
 ### App and PostgreSQL in Docker
 
-Install Docker with Compose. Generate the missing passwords in the ignored `.env` file. Keep the existing passwords when reusing a database volume.
+Install Docker with Compose and OpenSSL, then run:
 
 ```bash
-(
-  umask 077
-  touch .env
-  for key in POSTGRES_PASSWORD API_DB_PASSWORD WORKER_DB_PASSWORD; do
-    if ! grep -Eq "^${key}=.+$" .env; then
-      printf '\n%s=%s\n' "$key" "$(openssl rand -hex 24)" >> .env
-    fi
-  done
-)
-docker compose up --build
+./scripts/start.sh
 ```
+
+The script creates missing database passwords in an ignored `.env` and starts the stack. The first PDF upload downloads the pinned embedding model. It uses CPU inference and requires no Gemini account.
 
 Open [http://localhost:3000](http://localhost:3000) to create an account. The same web origin serves [`/api/health`](http://localhost:3000/api/health). A one-shot migration service applies the schema before the API and worker start. Both connect with their own restricted roles.
 
@@ -73,6 +66,32 @@ docker compose --env-file .env.host-db -f compose.host-db.yaml -p virallens-host
 
 Open [localhost:3002/api/health](http://localhost:3002/api/health). Stop this stack with `docker compose --env-file .env.host-db -f compose.host-db.yaml -p virallens-host-db down`. The separate project name lets this mode run alongside the all-Docker mode.
 
+## Reviewer walkthrough
+
+1. Create an account and upload [the synthetic equipment PDF](examples/equipment.pdf).
+2. Wait for **Ready**. Open **Extraction gaps** to see that page 1 has no readable text.
+3. Select the PDF and ask “What is the throughput for Powder Mixer?” The answer is **42 kg/h**. Open the citation on page 2.
+4. Ask “Which technician approved Dryer A?” The app should decline because the PDF does not contain that information.
+5. Choose **Replace PDF** and upload [the revised fixture](examples/equipment-revised.pdf). Once version 2 is ready, ask the throughput question again. The answer is **64 kg/h**.
+6. Sign into another account to see its own empty workspace, then return to the original account. Delete the example PDF and confirm its citation and download are gone.
+
+The Git-friendly overview of AI-assisted development and a caught mistake is in [AI setup](AI_SETUP.md).
+
+## Design and trade-offs
+
+| User concern | Product choice |
+| --- | --- |
+| Evidence for a decision | Generate from scoped passages, check exact quotes, and link to the cited page. Abstain when evidence is missing. |
+| Private documents | Use session-scoped queries and PostgreSQL row-level security. Hosted generation is optional and questions can be answered locally. |
+| Up-to-date versions | Activate the replacement after successful indexing. Retire the old file and its derived data in the same transaction. |
+| Long PDFs and tables | Keep table row labels, values, units, and page numbers together. Report extraction gaps. |
+| Unfamiliar documents | Gemini supports selected-document overviews, counts, and follow-ups. Larger documents may produce partial results. |
+| Permanent removal | Cascade deletion through versions, originals, chunks, and jobs. Reject late results from deleted jobs. |
+
+Next.js serves the workspace and proxies same-origin API requests to Express. The worker extracts PDF text and computes embeddings in the background. PostgreSQL stores originals, versions, jobs, and searchable chunks, so replacement and deletion can be transactional. The trade-off is that PDFs and embeddings grow the database and its backups together.
+
+The first version uses text-layer PDF extraction, a browser-only chat thread, and page-level citations. Scanned pages need OCR before upload. Merged tables or cross-page comparisons may be incomplete. Provider review can still miss an unsupported claim, so the citation remains the evidence to check when using an answer for a decision. Deployment needs HTTPS and rate limiting suited to its traffic.
+
 ## Development checks
 
 Use Node.js 24 and npm. Start the app before running the smoke tests. They default to port `3000`. Set `APP_URL` to the matching URL when using another port, for example `APP_URL=http://127.0.0.1:3001 npm test`.
@@ -93,6 +112,40 @@ Run `npm run test:ingestion` with the worker running and the same connection var
 
 Run `npm run test:chat` with the worker running and the test admin and API connections configured. It checks retrieval through the public web origin, forged and stale citations, weak evidence, and a second account's private document.
 
+## Answer quality evaluation
+
+With the web app, API, and worker running, set `APP_URL` to the web origin and `TEST_DATABASE_ADMIN_URL` to the administrator connection for the same database. The runner uses the public API for signup, upload, replacement, downloads, and chat. It uses the administrator connection to remove its temporary accounts afterward. Every PDF is generated from [synthetic fixtures](eval/cases.mjs).
+
+```bash
+npm run --silent eval:chat > /tmp/virallens-local-eval.json
+EVAL_MODES=local,gemini EVAL_GEMINI_MODEL=gemini-3.1-flash-lite EVAL_GEMINI_INTERVAL_MS=15000 \
+  npm run --silent eval:chat > /tmp/virallens-eval.json
+```
+
+The second command requires Gemini to be configured. The interval spaces the start of each Gemini question to reduce pressure on the provider quota. A question can make up to three provider calls. Use `EVAL_GROUP=policies`, `equipment`, or `quotation` for a 10-question run. The full set contains 30 questions per mode, including a 36-page table fixture, a replacement with a changed fact, and evidence from a second account. Each report records its per-question verdict, matched claims, citation checks, HTTP status, and elapsed time.
+
+A correct answer must contain every expected claim, cite the expected page or table row, and match the expected answer status. Citation validity separately checks the quote or table row against the fixture, verifies the document and active version metadata, and checks that the download matches the generated PDF. A false refusal is a `not_found` response to an answerable question. Latency percentiles use successful HTTP responses and exclude document indexing, pacing delays, and failed requests. A failed question request is recorded on the first attempt.
+
+The initial unpaced Gemini run returned HTTP `502` for 24 of 30 questions. The API logs recorded Gemini `429` responses. This is a quota observation for the configured project and model, so use the paced command when comparing answer quality.
+
+### Measured baseline
+
+December 12, 2026. The local Docker stack used BGE embeddings for similarity retrieval. The Gemini run used live `gemini-3.1-flash-lite` with 15 seconds between the start of each question. Reviewing the results identified two equivalent phrasings for “required” and “before.” The recorded responses were rescored with the expanded rubric.
+
+| Measure | Local | Gemini Flash-Lite |
+| --- | ---: | ---: |
+| Correct cases | 23/30 | 25/30 |
+| Correct answerable cases, including the conflict case | 17/23 | 18/23 |
+| Expected claims with matching evidence | 19/30 | 24/30 |
+| Valid returned citations | 20/20 | 24/24 |
+| Correct abstentions | 6/7 | 7/7 |
+| False refusals | 5 | 4 |
+| Failed HTTP requests | 0 | 1 |
+| p50 response time | 11 ms | 4.50 s |
+| p95 response time | 19 ms | 8.55 s |
+
+Local mode passed all six exact table lookups. It returned an unrelated quotation passage for the missing cancellation-policy question. Gemini answered the overview, plan count, and cheapest-plan follow-up, but declined both wrapped-row lookups. Neither mode completed the cross-page table comparison. These synthetic fixtures provide a baseline for this setup. PDF layout, wording, model output, and provider availability can change the results.
+
 ## Accounts and sessions
 
 The API hashes passwords with Argon2id and stores digests of random session tokens. A session expires after seven days. The cookie is HttpOnly and SameSite=Lax, and HTTPS origins also receive the Secure flag. For a deployment, set `APP_ORIGIN` to the public HTTPS origin. For native development on a different port, set `WEB_PORT` in `.env.local-db` to match the frontend port.
@@ -101,7 +154,7 @@ Authentication writes require the configured browser origin. Signup and login ar
 
 ## PDF uploads
 
-The upload endpoint accepts one PDF up to 25 MiB. It checks the file signature, limits upload attempts per account, and stores the document, pending version, original bytes, and ingestion job in one PostgreSQL transaction.
+The upload endpoint accepts one PDF up to 25 MiB. It checks the file signature, limits upload attempts per account, and stores the document, pending version, original bytes, and ingestion job in one PostgreSQL transaction. Each API process admits up to three uploads or replacements at a time. When those slots are full it returns `503` with a retry delay.
 
 Downloads require the owning account's session. The API serves the original as an attachment with private caching disabled, and returns the same 404 for missing files and files owned by another account.
 
@@ -143,16 +196,32 @@ Choose **Replace PDF** on an existing document and upload the revised file. The 
 
 On success, the worker publishes the new version and removes superseded PDF bytes, chunks, and jobs in one transaction. The workspace hides answers that cite a replaced version after it refreshes the list.
 
+## Deleting a PDF
+
+Choose **Delete PDF** beside a document and confirm. The API deletes the document, every version, original PDFs, search chunks and embeddings, and indexing jobs in one transaction. The browser drops questions and answers tied to that document. An indexing worker that already read the PDF cannot publish after deletion.
+
+Deletion removes data from the live app database. Files already downloaded, database backups, and excerpts previously sent to a configured external provider follow their own retention policies.
+
 ## Verified answers
 
 Once a PDF is **Ready**, use **Ask your documents** to search all ready PDFs or select a single PDF. Each source shows the verified quote, document version, and page. **Open page** previews that page in the workspace. The question thread is kept in the current browser tab and clears on reload or sign-out.
 
-The authenticated `POST /api/chat` endpoint accepts a JSON body with a `question` and an optional `documentId`. Send it from the same browser origin as the app. The API uses the worker's embedding model for the question and searches the signed-in user's active, ready PDF versions. It ranks candidates with pgvector cosine similarity, then uses topic overlap as an extra check before answering.
+The authenticated `POST /api/chat` endpoint accepts a `question`, an optional `documentId`, and up to two `previousQuestions`. Send it from the same browser origin as the app. The API embeds the question locally and ranks passages from the signed-in user's active, ready PDF versions with pgvector cosine similarity.
 
 The default mode returns complete sentences directly from verified source chunks. When keyword matching finds no sentence, the API compares the question to individual source sentences using the local embedding model. This can find paraphrases such as “getting my money back” for “request a refund.” If the matches are weak or two different sentences score nearly the same, the API abstains.
 
-An answer includes the document title, version, page, exact quote, and URL for the authorized original. The API returns `not_found` when it cannot verify a passage, and `partial` when it retains only some evidence or finds potentially conflicting values. The paraphrase fallback was checked against focused fixtures and can still miss questions in unfamiliar documents.
+An answer includes the document title, version, page, exact quote, and URL for the authorized original. The API returns `not_found` when it cannot verify a passage, and `partial` when it retains only some evidence or finds potentially conflicting values. The API rechecks that the cited versions are still active. A configured provider outage returns `502`.
+
+### Gemini conversation mode
+
+Create a key in [Google AI Studio](https://aistudio.google.com/api-keys) and set `GEMINI_API_KEY` in the project's private `.env` for Docker, `.env.host-db` when using Docker with host PostgreSQL, or `.env.local-db` for native development. The API defaults to `gemini-3.1-flash-lite`. Set `GEMINI_MODEL` to use another Gemini model that supports structured JSON output. Recreate the Docker API with `docker compose up -d --no-deps api` using the same Compose file and environment options as startup, or restart the native API.
+
+Gemini turns questions and follow-ups into standalone search questions, then writes short answers from the retrieved passages. For an overview or count about a selected PDF, the API reads its indexed text in page order even when the question has few matching words. Small indexes fit in full. Larger indexes supply a sample of excerpts, so an overview may be partial and a count requires evidence of a complete list. The server checks exact quotes and numeric details, calculates counts from distinct cited names, and uses a separate model request to review each claim. Model review can still make mistakes.
+
+When enabled, Gemini takes precedence over Ollama. The questions and selected excerpts are sent to Google. For a small PDF, a summary or count can send all of its indexed text. Originals, account identifiers, and database IDs stay in the app. Select **Answer locally** to use extractive answers for that question without sending its text or evidence to Gemini or Ollama. Leave the provider settings unset for a local-only installation. Google's terms describe different handling for paid and unpaid requests. Use local answers for confidential documents if you are using unpaid Gemini quota. [Gemini API data terms](https://aistudio.google.com/docs/terms#data-use-unpaid)
+
+### Local Ollama evidence selection
 
 To use a local Ollama model to select evidence, set `OLLAMA_MODEL` to an installed model that supports structured output. Native development uses `http://127.0.0.1:11434` by default. In Docker, the default is `http://host.docker.internal:11434`. Set `OLLAMA_URL` if your Ollama server listens on a different reachable address.
 
-When enabled, Ollama receives the question and selected quotes as data. Its draft has to cite complete, unchanged source sentences. The API checks that cited versions are still active before responding. If the configured provider is unreachable, the endpoint returns `502`.
+Ollama receives the question and selected quotes as data. Its draft has to cite complete, unchanged source sentences.

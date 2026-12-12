@@ -65,5 +65,14 @@ export function createDocumentsController(documents: DocumentsService) {
     response.end(file.bytes);
   }
 
-  return { upload, replace, list, download };
+  async function remove(request: Request, response: DocumentResponse) {
+    const params = documentParamsSchema.safeParse(request.params);
+    if (!params.success || !await documents.remove(response.locals.user.id, params.data.id)) {
+      response.status(404).json({ error: 'not_found' });
+      return;
+    }
+    response.status(204).end();
+  }
+
+  return { upload, replace, list, download, remove };
 }

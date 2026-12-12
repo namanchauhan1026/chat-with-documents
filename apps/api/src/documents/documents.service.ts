@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { setCurrentUser, withTransaction } from '../database.ts';
 import {
-  enqueueIngestion, findOriginal, getReplacementState, insertDocument, insertVersion, listDocuments, lockDocument, storeOriginal,
+  deleteDocument, enqueueIngestion, findOriginal, getReplacementState, insertDocument, insertVersion,
+  listDocuments, lockDocument, storeOriginal,
 } from './documents.model.ts';
 
 async function queueVersion(
@@ -53,7 +54,14 @@ export function createDocumentsService(pool: Pool) {
     });
   }
 
-  return { upload, replace, list, getFile };
+  async function remove(userId: string, documentId: string) {
+    return withTransaction(pool, async (client) => {
+      await setCurrentUser(client, userId);
+      return deleteDocument(client, userId, documentId);
+    });
+  }
+
+  return { upload, replace, list, getFile, remove };
 }
 
 export type DocumentsService = ReturnType<typeof createDocumentsService>;

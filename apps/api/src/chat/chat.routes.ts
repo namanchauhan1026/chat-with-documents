@@ -21,12 +21,17 @@ export function createChatRouter(pool: Pool, auth: AuthMiddleware) {
     response.set('Cache-Control', 'private, no-store');
     next();
   });
+  router.get('/settings', auth.requireUser, (_request, response) => {
+    const usesGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+    const answerMode = usesGemini ? 'gemini' : process.env.OLLAMA_MODEL?.trim() ? 'ollama' : 'local';
+    response.json({ usesGemini, answerMode });
+  });
   router.post(
     '/',
     auth.requireUser,
     auth.requireSameOrigin,
     limitQuestions,
-    express.json({ limit: '4kb' }),
+    express.json({ limit: '12kb' }),
     createChatController(createChatService(pool)),
   );
 
