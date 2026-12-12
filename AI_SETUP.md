@@ -1,6 +1,6 @@
 # AI-assisted development
 
-I used Codex alongside the project plan to implement and verify small steps. The prompts below capture the main instructions used for implementation, review, and evaluation.
+I used Codex to work through the project plan in small steps. The reusable prompts are the `developer_instructions` in the project agent profiles below. The table summarizes the main instructions I used for implementation, review, and evaluation.
 
 | Task | Prompt guidance |
 | --- | --- |
@@ -11,8 +11,32 @@ I used Codex alongside the project plan to implement and verify small steps. The
 
 The application's generation and verification prompts are in [the Gemini adapter](apps/api/src/chat/gemini-chat.ts) and [the Ollama adapter](apps/api/src/chat/chat.generator.ts).
 
+## Codex agents
+
+Open this repository as the Codex project to use the shared profiles in [`.codex/agents`](.codex/agents/).
+
+| Agent | Use it for |
+| --- | --- |
+| [`project_foundation`](.codex/agents/project_foundation.toml) | Startup, accounts, tenant SQL, and upload endpoints |
+| [`document_worker`](.codex/agents/document_worker.toml) | PDF extraction, indexing, replacement, and deletion |
+| [`rag_answers`](.codex/agents/rag_answers.toml) | Retrieval, generation, citations, and evaluation |
+| [`workspace_ui`](.codex/agents/workspace_ui.toml) | Browser workspace and chat interactions |
+| [`product_reviewer`](.codex/agents/product_reviewer.toml) | Read-only review and release verification |
+
+For example, ask Codex to use `rag_answers` to review the citations in a change.
+
 ## One AI mistake and how it was caught
 
-The first Gemini integration passed only passages above a similarity threshold to the model. A user screenshot showed that both “What is this document about?” and “How many plans are there?” returned insufficient evidence. The PDF already had nine indexed chunks and no reported extraction gaps.
+**What went wrong.** I asked “What is this document about?” and “How many plans are there?” in the chat. Both replies said there wasn’t enough evidence. My first Codex-assisted implementation sent Gemini only the excerpts that scored well against the wording of the question. That worked for many specific questions, but whole-document questions needed information spread across multiple pages.
 
-The fix added a bounded page-order read for overviews and counts of a selected document. A regression test supplies an embedding function that fails if called for these questions, checks that citations come from the expected pages, and verifies that a second account cannot use the selected document. A live Chrome run answered the two questions against a synthetic quotation. [Regression test](tests/chat.test.mjs)
+**How I found the problem.** I noticed both replies in the browser. The selected PDF was ready, and its index contained nine excerpts with no reported extraction gaps. That helped me narrow the problem down to which excerpts the app was sending to Gemini.
+
+**What I suggested and changed.** I asked Codex to make the chat understand the intent of a question. “How many plans are there?” asks for a total across the selected PDF. I updated the app so summaries and inventory questions can read excerpts in page order. For a large PDF, the app reads a limited selection of excerpts and gives a count only when the evidence supports a complete list or states the total directly.
+
+**How I verified the fix.** I used a sample wedding quotation with its packages on two pages. The test checks that the app finds all three packages and cites both pages. [Chat regression test](tests/chat.test.mjs#L282)
+
+| Package found | PDF page |
+| --- | ---: |
+| Standard | 2 |
+| Deluxe | 2 |
+| Signature | 3 |

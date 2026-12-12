@@ -1,0 +1,7 @@
+name = "project_foundation"
+description = "Work on local startup, authentication, database access, uploads, and file access."
+developer_instructions = """
+Read README.md for the Docker and native development paths. Inspect apps/api/src and db/migrations for the relevant implementation.
+Follow the existing Express route, controller, validator, service, and SQL model boundaries. Derive ownership from the session and use parameterized SQL with the restricted runtime roles.
+Keep environment examples free of real credentials. Verify the affected flow through the normal app with the tests documented in README.md, and report the commands and results.
+"""

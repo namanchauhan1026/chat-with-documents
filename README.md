@@ -14,9 +14,9 @@ Install Docker with Compose and OpenSSL, then run:
 ./scripts/start.sh
 ```
 
-The script creates missing database passwords in an ignored `.env` and starts the stack. The first PDF upload downloads the pinned embedding model. It uses CPU inference and requires no Gemini account.
+The script creates missing database passwords in an ignored `.env` and starts the stack. With an empty model cache, the first searchable PDF upload needs internet access to download the embedding model. Indexing runs on the CPU. The default local answer mode works without a Gemini key.
 
-Open [http://localhost:3000](http://localhost:3000) to create an account. The same web origin serves [`/api/health`](http://localhost:3000/api/health). A one-shot migration service applies the schema before the API and worker start. Both connect with their own restricted roles.
+Once the web service is ready, open [http://localhost:3000](http://localhost:3000) to create an account. The same web origin serves [`/api/health`](http://localhost:3000/api/health). A one-shot migration service applies the schema before the API and worker start. Both connect with their own restricted roles.
 
 To inspect the Docker database in DBeaver or another PostgreSQL viewer, connect to host `127.0.0.1`, port `5433`, database `virallens`, and user `virallens`. Use the `POSTGRES_PASSWORD` from your ignored `.env` file. Application tables are in the `virallens` schema. Set `POSTGRES_PORT` in `.env` if you need a different host port.
 
@@ -75,22 +75,45 @@ Open [localhost:3002/api/health](http://localhost:3002/api/health). Stop this st
 5. Choose **Replace PDF** and upload [the revised fixture](examples/equipment-revised.pdf). Once version 2 is ready, ask the throughput question again. The answer is **64 kg/h**.
 6. Sign into another account to see its own empty workspace, then return to the original account. Delete the example PDF and confirm its citation and download are gone.
 
-The Git-friendly overview of AI-assisted development and a caught mistake is in [AI setup](AI_SETUP.md).
+## AI development setup
+
+I included the development context, prompt guidance, and an example of an AI mistake I caught in [AI_SETUP.md](AI_SETUP.md). The [Codex agent profiles](.codex/agents/) cover project setup, PDF ingestion, answer quality, the chat workspace, and release review.
+
+The reusable Codex skills for step-by-step development, document lifecycle, grounded answers, and release checks live in `.agents/skills/` in my local workspace alongside this repository.
+
+## How it works
+
+1. **Upload.** The Next.js workspace sends the PDF to Express over the same origin. Express checks the session and file, then stores the original, a pending version, and its indexing job in PostgreSQL.
+2. **Index.** A background worker extracts the PDF text and supported table rows, keeps their page numbers, and creates local BGE embeddings. The app publishes the version after indexing succeeds.
+3. **Ask.** Select a ready PDF in the sidebar. The API searches its active version using pgvector, keyword matches, and table evidence. Local mode returns an evidence-backed excerpt or cell. Optional Gemini uses recent saved turns to interpret follow-ups and draft an answer from retrieved excerpts.
+4. **Verify and save.** The API checks the citations against the retrieved evidence and confirms the source version is still active. The app saves the turn to the selected PDF's chat and links citations to the original page.
 
 ## Design and trade-offs
 
 | User concern | Product choice |
 | --- | --- |
-| Evidence for a decision | Generate from scoped passages, check exact quotes, and link to the cited page. Abstain when evidence is missing. |
+| Evidence for a decision | Verify quotes and link to the cited page. The app may decline an answer when extraction or retrieval misses evidence that a person can see in the PDF. |
 | Private documents | Use session-scoped queries and PostgreSQL row-level security. Hosted generation is optional and questions can be answered locally. |
-| Up-to-date versions | Activate the replacement after successful indexing. Retire the old file and its derived data in the same transaction. |
+| Up-to-date versions | Keep the old version available during indexing. Activating a replacement removes the old version and starts a fresh chat. Each chat stays tied to the PDF version it cites. |
 | Long PDFs and tables | Keep table row labels, values, units, and page numbers together. Report extraction gaps. |
 | Unfamiliar documents | Gemini supports selected-document overviews, counts, and follow-ups. Larger documents may produce partial results. |
-| Permanent removal | Cascade deletion through versions, originals, chunks, and jobs. Reject late results from deleted jobs. |
+| Permanent removal | Cascade deletion through versions, originals, chunks, saved chat turns, and jobs. Reject late results from deleted jobs. |
 
-Next.js serves the workspace and proxies same-origin API requests to Express. The worker extracts PDF text and computes embeddings in the background. PostgreSQL stores originals, versions, jobs, and searchable chunks, so replacement and deletion can be transactional. The trade-off is that PDFs and embeddings grow the database and its backups together.
+I chose PostgreSQL for originals, versions, jobs, and searchable chunks so upload, activation, and deletion can each have a single transaction boundary. This keeps the local stack small. Originals and embeddings grow the database and its backups together.
 
-The app uses text-layer PDF extraction and page-level citations. Scanned pages need OCR before upload. Merged tables or cross-page comparisons may be incomplete. Provider review can still miss an unsupported claim, so the citation remains the evidence to check when using an answer for a decision. Deployment needs HTTPS and rate limiting suited to its traffic.
+## What I left out and why
+
+| Deferred | Reason and user impact |
+| --- | --- |
+| Built-in OCR | OCR adds processing time and can misread figures. I prioritized searchable PDFs whose citations can be checked. Image-only scans need OCR before upload. |
+| Other file formats and general table reconstruction | I focused on PDF page citations and verifiable rows. DOCX and spreadsheets are outside this upload flow, and irregular or continued tables can have extraction gaps. |
+| Separate object storage and a managed queue | PostgreSQL fits the take-home workload and keeps document state and jobs together. Larger deployments would need a plan for file storage, job throughput, and backup size. |
+
+## Biggest risks
+
+- **Wrong answers that look plausible.** A parser can miss a value, and a model can misread a column or overstate what a quote supports. Extraction warnings, exact quote checks, and page previews help users verify important claims.
+- **Private data exposure.** Session-scoped queries and PostgreSQL row-level security protect documents within the app. Hosted Gemini receives question context and PDF excerpts when enabled. Downloaded copies, database backups, and provider retention have their own lifecycles.
+- **Slow or unavailable answers.** Large PDFs can take longer to index, and provider quotas or timeouts can interrupt chat. Worker limits bound indexing cost, and local mode can answer supported questions without an external model. A public deployment needs HTTPS and rate limits appropriate to its traffic.
 
 ## Development checks
 
@@ -200,19 +223,19 @@ Each ingestion job has a lease and up to three attempts. The parser runs in a se
 
 Choose **Replace PDF** on an existing document and upload the revised file. The document keeps its name and chat scope. The current PDF stays downloadable and searchable while the new version indexes, including when the replacement fails. Identical copies of the current or pending PDF are rejected, and one replacement can be pending per document.
 
-On success, the worker publishes the new version and removes superseded PDF bytes, chunks, and jobs in one transaction. The workspace hides answers that cite a replaced version after it refreshes the list.
+On success, the worker publishes the new version and removes superseded PDF bytes, chunks, jobs, and chat history in one transaction. The workspace opens a new conversation for the new version.
 
 ## Deleting a PDF
 
-Choose **Delete PDF** beside a document and confirm. The API deletes the document, every version, original PDFs, search chunks and embeddings, and indexing jobs in one transaction. The browser drops questions and answers tied to that document. An indexing worker that already read the PDF cannot publish after deletion.
+Choose **Delete PDF** beside a document and confirm. The API deletes the document, every version, original PDFs, search chunks and embeddings, chat history, and indexing jobs in one transaction. An indexing worker that already read the PDF cannot publish after deletion.
 
 Deletion removes data from the live app database. Files already downloaded, database backups, and excerpts previously sent to a configured external provider follow their own retention policies.
 
 ## Verified answers
 
-Once a PDF is **Ready**, use **Ask your documents** to search all ready PDFs or select a single PDF. Answers appear first. Open **Sources** to see the verified quote, document version, and page. **Open page** previews that page in the workspace. Press Enter to send or Shift+Enter for a new line. The question thread is kept in the current browser tab and clears on reload or sign-out.
+Once a PDF is **Ready**, select it in the sidebar. Open **Sources** to see the verified excerpts, version, and page. **Open page** previews the page in the workspace. Press Enter to send or Shift+Enter for a new line. Your account's conversation can be reopened for that PDF after a reload or sign-in.
 
-The authenticated `POST /api/chat` endpoint accepts a `question`, an optional `documentId`, and up to two prior questions and answers for follow-up context. Send it from the same browser origin as the app. The API embeds the question locally and ranks passages from the signed-in user's active, ready PDF versions with pgvector cosine similarity.
+The workspace reads and writes saved turns through `/api/chat/documents/:documentId/:versionId`. The API loads recent verified turns from the same version for follow-up context. The evaluation runner uses `POST /api/chat` to submit its test cases and score the returned answers.
 
 The default mode returns complete sentences directly from verified source chunks. When keyword matching finds no sentence, the API compares the question to individual source sentences using the local embedding model. This can find paraphrases such as “getting my money back” for “request a refund.” If the matches are weak or two different sentences score nearly the same, the API abstains.
 
@@ -222,7 +245,7 @@ An answer includes the document title, version, page, exact quote, and URL for t
 
 Create a key in [Google AI Studio](https://aistudio.google.com/api-keys) and set `GEMINI_API_KEY` in the project's private `.env` for Docker, `.env.host-db` when using Docker with host PostgreSQL, or `.env.local-db` for native development. The API defaults to `gemini-3.1-flash-lite`. Set `GEMINI_MODEL` to use another Gemini model that supports structured JSON output. Recreate the Docker API with `docker compose up -d --no-deps api` using the same Compose file and environment options as startup, or restart the native API.
 
-Gemini uses recent answers to resolve follow-up references and retrieves fresh evidence for the new question. Retrieval combines local BGE similarity with keyword and table-row matches. Existing indexes work with this search. Gemini answers a simple lookup in a short sentence and can expand when asked for detail. The server handles greetings and thanks locally. A direct lookup for a named table row and unit can return the verified cell without an additional generation request. For an overview or count about a selected PDF, the API reads its indexed text in page order even when the question has few matching words. Small indexes fit in full. Larger indexes supply a sample of excerpts, so an overview may be partial and a count requires evidence of a complete list. The server checks exact quotes and numeric details, calculates counts from distinct cited names, and uses a separate model request to review each claim. Model review can still make mistakes.
+Gemini uses recent answers to resolve follow-up references and retrieves fresh evidence for the new question. Retrieval combines local BGE similarity with keyword and table-row matches. Gemini uses short sentences for simple lookups and labeled bullets for checklists. The server handles greetings and thanks locally. A direct lookup for a named table row and unit can return the verified cell without an additional generation request. For overviews, inventory counts, and submission checklists, the API can read the selected PDF's index in page order. Small indexes fit in full. Larger indexes supply a sample of excerpts, so an overview may be partial and a count requires evidence of a complete list. The server checks exact quotes and numeric details, calculates counts from distinct cited names, and uses a separate model request to review each claim.
 
 When enabled, Gemini takes precedence over Ollama. Questions, eligible recent chat context, and selected excerpts are sent to Google. For a small PDF, a summary or count can send all of its indexed text. Originals, account identifiers, and database IDs stay in the app. Select **Answer locally** to use extractive answers for that question without sending its text or evidence to Gemini or Ollama. Leave the provider settings unset for a local-only installation. Google's terms describe different handling for paid and unpaid requests. Use local answers for confidential documents if you are using unpaid Gemini quota. [Gemini API data terms](https://aistudio.google.com/docs/terms#data-use-unpaid)
 

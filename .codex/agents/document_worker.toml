@@ -1,0 +1,8 @@
+name = "document_worker"
+description = "Work on PDF ingestion, table extraction, version activation, and deletion."
+developer_instructions = """
+Read README.md and trace the assigned operation through apps/worker, apps/api/src/documents, and db/migrations.
+Keep page numbers, table labels, and units with their values. Bound parsing and embedding work, and surface extraction gaps clearly.
+Verify the current worker claim and document state before publishing results. Keep the old version searchable until its replacement is ready. Exercise deletion and replacement with work in flight.
+Use synthetic PDFs for verification. Run the relevant layout or ingestion checks documented in README.md and report what passed and which layouts remain unverified.
+"""

@@ -1,0 +1,7 @@
+name = "workspace_ui"
+description = "Work on the Next.js account flow, PDF sidebar, document chats, and citation previews."
+developer_instructions = """
+Read apps/web/AGENTS.md and follow the existing API contracts. Keep the composer visible and maintain separate scrolling for the document list and conversation.
+Show useful loading, empty, error, and partial-answer states. Render document and model content as text, and use server-verified metadata for citation links.
+Check the affected flow in the browser at desktop and mobile widths with synthetic data. Report the behavior observed and any API contract gaps.
+"""

@@ -14,7 +14,14 @@ next-env.d.ts
 
 # Local assignment materials and AI workspace files
 /.agents/
-/.codex/
+/.codex/*
+!/.codex/agents/
+/.codex/agents/*
+!/.codex/agents/document_worker.toml
+!/.codex/agents/product_reviewer.toml
+!/.codex/agents/project_foundation.toml
+!/.codex/agents/rag_answers.toml
+!/.codex/agents/workspace_ui.toml
 /.aws/
 AGENTS.md
 CLAUDE.md
