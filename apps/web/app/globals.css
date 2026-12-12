@@ -1,12 +1,13 @@
 @import "tailwindcss";
 
 @theme {
-  --color-ink: #152b27;
-  --color-muted: #4c625c;
-  --color-line: #dce7e1;
-  --color-paper: #f3f7f4;
-  --color-leaf: #17634e;
-  --color-wash: #e6f2ec;
+  --color-ink: #13223f;
+  --color-muted: #506480;
+  --color-line: #dbe5f3;
+  --color-paper: #f3f7fd;
+  --color-accent: #2458bd;
+  --color-accent-hover: #1c479e;
+  --color-wash: #e7f0ff;
 }
 
 @layer base {
@@ -15,7 +16,7 @@
   }
 
   :focus-visible {
-    @apply outline-2 outline-offset-2 outline-leaf;
+    @apply outline-2 outline-offset-2 outline-accent;
   }
 
   button:enabled {
@@ -34,8 +35,8 @@
   }
 
   .primary-button {
-    @apply inline-flex items-center justify-center rounded-xl bg-leaf px-4 py-2.5 text-sm font-semibold
-      text-white hover:bg-ink disabled:cursor-not-allowed disabled:opacity-65;
+    @apply inline-flex items-center justify-center rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold
+      text-white hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-65;
   }
 
   .quiet-button {
@@ -44,6 +45,15 @@
   }
 
   .text-link {
-    @apply font-semibold text-leaf underline underline-offset-4 hover:text-ink;
+    @apply font-semibold text-accent underline underline-offset-4 hover:text-ink;
+  }
+
+  .workspace-scroll {
+    @apply relative min-h-0 overflow-y-auto overscroll-contain;
+    scrollbar-color: #a9bfdd transparent;
+  }
+
+  .chat-welcome {
+    background: radial-gradient(ellipse at 50% 35%, #eaf2ff, transparent 68%);
   }
 }

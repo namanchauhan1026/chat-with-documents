@@ -2,7 +2,7 @@ import { AccountForm } from './account-form';
 
 export default function HomePage() {
   return (
-    <main className="mx-auto min-h-screen max-w-7xl px-4 py-6 sm:px-8 sm:py-9 lg:px-12">
+    <main className="relative flex h-dvh min-w-0 flex-col overflow-clip">
       <AccountForm />
     </main>
   );

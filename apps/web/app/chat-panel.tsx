@@ -50,9 +50,10 @@ function hasCurrentSources(answer: Answer, documents: ReadyDocument[]) {
   ));
 }
 
-export function ChatPanel({ documents, onSessionExpired }: {
+export function ChatPanel({ documents, onSessionExpired, onOpenDocuments }: {
   documents: ReadyDocument[];
   onSessionExpired: () => void;
+  onOpenDocuments: () => void;
 }) {
   const [documentId, setDocumentId] = useState('');
   const [question, setQuestion] = useState('');
@@ -65,7 +66,11 @@ export function ChatPanel({ documents, onSessionExpired }: {
   const nextExchangeId = useRef(0);
   const request = useRef<{ controller: AbortController; sources: ReadyDocument[] }>(null);
   const transcript = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const selected = documents.find((document) => document.id === documentId);
+  const starterQuestions = selected
+    ? ['What is this PDF about?', 'What are the main points in this PDF?']
+    : ['What topics do my documents cover?', 'What figures are highlighted in my documents?'];
 
   if (previousDocuments !== documents) {
     const present = new Set(documents.map(({ id }) => id));
@@ -173,12 +178,13 @@ export function ChatPanel({ documents, onSessionExpired }: {
   }
 
   return (
-    <section className="panel overflow-hidden" aria-labelledby="chat-heading">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4 sm:px-6">
-        <h2 id="chat-heading" className="text-lg font-semibold tracking-tight">Ask your documents</h2>
-        <label className="flex max-w-full items-center gap-2 text-xs font-semibold text-muted">
-          <span className="shrink-0">Search in</span>
-          <select className="field mt-0 max-w-56 py-2 text-sm" value={selected?.id ?? ''}
+    <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-white" aria-labelledby="chat-heading">
+      <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-line px-3 py-2.5 sm:px-6 sm:py-3">
+        <h2 id="chat-heading" className="shrink-0 text-sm font-semibold tracking-tight sm:text-base">Document chat</h2>
+        <label className="flex min-w-0 max-w-[60%] items-center gap-2 text-xs font-semibold text-muted">
+          <span className="sr-only shrink-0 sm:not-sr-only">Search in</span>
+          <select className="min-w-0 max-w-full truncate rounded-lg border border-line bg-paper px-2.5 py-2 text-sm text-ink sm:max-w-64"
+            value={selected?.id ?? ''}
             disabled={pending || !documents.length} onChange={(event) => setDocumentId(event.target.value)}>
             <option value="">All ready documents</option>
             {documents.map((document) => <option key={document.id} value={document.id}>{document.title}</option>)}
@@ -186,63 +192,107 @@ export function ChatPanel({ documents, onSessionExpired }: {
         </label>
       </div>
 
-      <div ref={transcript} className="min-h-44 max-h-[52vh] overflow-y-auto bg-paper/60 p-4 sm:min-h-60 sm:p-6">
-        {thread.length > 0 ? (
-          <ol className="space-y-5">
-            {thread.map((exchange) => (
-              <li key={exchange.id} className="space-y-3">
-                <div className="ml-auto w-fit max-w-[92%] rounded-2xl rounded-tr-sm bg-wash px-4 py-3 sm:max-w-[85%]">
-                  <p className="whitespace-pre-wrap break-words text-sm font-semibold">{exchange.question}</p>
-                  {exchange.documentId && <p className="mt-1 break-words text-xs text-muted">{exchange.scope}</p>}
+      <div ref={transcript} className={`workspace-scroll flex-1 px-4 sm:px-7 ${!thread.length && !pending ? 'chat-welcome' : ''}`}
+        role="region" aria-label="Conversation" tabIndex={0}>
+        <div className="mx-auto flex min-h-full max-w-3xl flex-col py-5 sm:py-8">
+          {thread.length > 0 ? (
+            <ol className="min-w-0 space-y-6 sm:space-y-8">
+              {thread.map((exchange) => (
+                <li key={exchange.id} className="min-w-0 space-y-4">
+                  <div className="ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-sm bg-wash px-4 py-3 sm:max-w-[78%]">
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]">{exchange.question}</p>
+                    {exchange.documentId && <p className="mt-1 break-words text-xs text-muted">{exchange.scope}</p>}
+                  </div>
+                  <div className="flex min-w-0 items-start gap-2.5 sm:gap-3">
+                    <AssistantAvatar />
+                    <div className="min-w-0 flex-1 pt-1.5 text-[0.9375rem] [overflow-wrap:anywhere]">
+                      <span className="sr-only">ViralLens</span>
+                      <AnswerContent answer={exchange.answer} documents={documents} onSessionExpired={onSessionExpired} />
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          ) : !pending && (
+            <div className="m-auto w-full max-w-xl py-3 text-center">
+              <span aria-hidden="true" className="mx-auto grid size-12 place-items-center rounded-2xl border border-blue-100 bg-white text-sm font-bold text-accent shadow-sm">VL</span>
+              <p className="mt-4 text-2xl font-semibold tracking-tight sm:text-3xl">What would you like to know?</p>
+              <p className="mt-2 text-sm leading-relaxed text-muted">
+                {documents.length ? 'Ask about your PDFs and open the source pages alongside your answers.' :
+                  'Upload a PDF to start a conversation about it.'}
+              </p>
+              {documents.length ? (
+                <div className="mt-5 flex flex-wrap justify-center gap-2">
+                  {starterQuestions.map((prompt) => (
+                    <button key={prompt} type="button"
+                      className="rounded-xl border border-line bg-white px-3 py-2 text-left text-sm font-medium text-accent hover:border-blue-300 hover:bg-paper"
+                      onClick={() => {
+                        setQuestion(prompt);
+                        setError('');
+                        composer.current?.focus();
+                      }}>
+                      {prompt}
+                    </button>
+                  ))}
                 </div>
-                <div className="rounded-2xl rounded-tl-sm border border-line bg-white p-4">
-                  <AnswerContent answer={exchange.answer} documents={documents} onSessionExpired={onSessionExpired} />
-                </div>
-              </li>
-            ))}
-          </ol>
-        ) : !pending && (
-          <p className="mx-auto max-w-xs py-10 text-center text-sm leading-relaxed text-muted">
-            {documents.length ? 'Ask a question or follow up on an answer.' :
-              'Upload a PDF to start asking about it.'}
-          </p>
-        )}
-        <p className={pending ? 'mt-3 text-sm text-muted' : 'sr-only'} role="status">
-          {pending ? 'Thinking…' : thread.length ? 'Answer received.' : ''}
-        </p>
+              ) : (
+                <button className="quiet-button mt-4 lg:hidden" type="button" onClick={onOpenDocuments}>Open documents</button>
+              )}
+            </div>
+          )}
+          {pending && (
+            <div className={thread.length ? 'mt-6 space-y-4 sm:mt-8' : 'space-y-4'}>
+              <p className="ml-auto w-fit max-w-[90%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-wash px-4 py-3 text-sm leading-relaxed [overflow-wrap:anywhere] sm:max-w-[78%]">
+                {question.trim()}
+              </p>
+              <div className="flex items-center gap-2.5 sm:gap-3">
+                <AssistantAvatar />
+                <span className="text-sm text-muted" aria-hidden="true">Thinking…</span>
+              </div>
+            </div>
+          )}
+          <p className="sr-only" role="status">{pending ? 'Thinking…' : thread.length ? 'Answer received.' : ''}</p>
+        </div>
       </div>
 
-      <form className="space-y-3 border-t border-line p-4 sm:px-6" onSubmit={ask}>
-        <label className="block text-sm font-semibold">
-          Question
-          <textarea className="field resize-y" value={question}
-            onChange={(event) => setQuestion(event.target.value)} placeholder="What would you like to know?"
-            required minLength={2} maxLength={500} rows={2} disabled={pending}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              event.currentTarget.form?.requestSubmit();
-            }} />
-        </label>
-        {error && <p className="text-sm text-red-800" role="alert">{error}</p>}
-        {answerMode !== 'local' && (
-          <div className="space-y-2 text-xs text-muted">
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={answerLocally} disabled={pending}
-                onChange={(event) => setAnswerLocally(event.target.checked)} />
-              Answer locally
-            </label>
-            {!answerLocally && (answerMode === 'gemini' ? (
-              <p>Gemini receives your question, recent chat context, and PDF excerpts. For a small PDF, this may include all indexed text.</p>
-            ) : <p>Ollama receives your question and selected PDF excerpts.</p>)}
+      <form className="shrink-0 border-t border-line bg-white px-3 pt-3 pb-[max(.75rem,env(safe-area-inset-bottom))] sm:px-7 sm:pt-4" onSubmit={ask}>
+        <div className="mx-auto max-w-3xl">
+          {error && <p className="mb-2 text-sm text-red-800" role="alert">{error}</p>}
+          <div className="flex items-end gap-2 rounded-2xl border border-line bg-paper/70 p-2 shadow-sm focus-within:border-accent">
+            <label className="sr-only" htmlFor="chat-question">Question</label>
+            <textarea id="chat-question" ref={composer}
+              className="min-w-0 flex-1 resize-none bg-transparent px-2 py-1.5 text-base leading-5 outline-none focus-visible:outline-none"
+              value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask about your documents…"
+              required minLength={2} maxLength={500} rows={2} readOnly={pending}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }} />
+            <button className="primary-button min-h-10 shrink-0 gap-2" disabled={pending || question.trim().length < 2}>
+              Send <span aria-hidden="true" className="text-base leading-none">↑</span>
+            </button>
           </div>
-        )}
-        <div className="flex justify-end">
-          <button className="primary-button" disabled={pending}>Send</button>
+          {answerMode !== 'local' && (
+            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs leading-snug text-muted">
+              <label className="flex shrink-0 items-center gap-1.5">
+                <input type="checkbox" className="accent-accent" checked={answerLocally} disabled={pending}
+                  onChange={(event) => setAnswerLocally(event.target.checked)} />
+                Answer locally
+              </label>
+              {!answerLocally && (answerMode === 'gemini' ? (
+                <p>Gemini receives your question, recent chat context, and PDF excerpts, which may include all indexed text for small PDFs.</p>
+              ) : <p>Ollama receives your question and selected PDF excerpts.</p>)}
+            </div>
+          )}
         </div>
       </form>
     </section>
   );
+}
+
+function AssistantAvatar() {
+  return <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-xl bg-wash text-[10px] font-bold text-accent">VL</span>;
 }
 
 function AnswerContent({ answer, documents, onSessionExpired }: {
@@ -250,7 +300,7 @@ function AnswerContent({ answer, documents, onSessionExpired }: {
   documents: ReadyDocument[];
   onSessionExpired: () => void;
 }) {
-  if (answer.message) return <p className="text-sm leading-relaxed">{answer.message}</p>;
+  if (answer.message) return <p className="leading-relaxed">{answer.message}</p>;
   if (!hasCurrentSources(answer, documents)) {
     return <p className="text-sm text-slate-700">A cited PDF was updated. Ask again to use the current version.</p>;
   }
@@ -269,10 +319,10 @@ function AnswerContent({ answer, documents, onSessionExpired }: {
         <p className="rounded-lg bg-amber-50 p-2.5 text-sm text-amber-900">Partial answer. {answer.reason && answerMessages[answer.reason]}</p>
       )}
       {answer.segments.map((segment, index) => (
-        <p key={index} className="whitespace-pre-wrap break-words text-sm leading-relaxed">{segment.text}</p>
+        <p key={index} className="whitespace-pre-wrap leading-relaxed">{segment.text}</p>
       ))}
       <details className="text-sm">
-        <summary className="cursor-pointer font-medium text-leaf">Sources</summary>
+        <summary className="w-fit cursor-pointer rounded-lg bg-wash px-3 py-1.5 font-medium text-accent">Sources</summary>
         <ul className="mt-2 space-y-2" aria-label="Sources">
           {citations.map(([key, citation]) => (
             <li key={key}>

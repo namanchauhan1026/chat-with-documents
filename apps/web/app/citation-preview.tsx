@@ -43,7 +43,7 @@ export function CitationPreview({ citation, onSessionExpired }: {
           </table>
         </div>
       ) : (
-        <blockquote className="break-words border-l-2 border-leaf pl-3 leading-relaxed text-muted">
+        <blockquote className="break-words border-l-2 border-accent pl-3 leading-relaxed text-muted">
           {citation.quote}
         </blockquote>
       )}
