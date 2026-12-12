@@ -90,7 +90,7 @@ The Git-friendly overview of AI-assisted development and a caught mistake is in 
 
 Next.js serves the workspace and proxies same-origin API requests to Express. The worker extracts PDF text and computes embeddings in the background. PostgreSQL stores originals, versions, jobs, and searchable chunks, so replacement and deletion can be transactional. The trade-off is that PDFs and embeddings grow the database and its backups together.
 
-The first version uses text-layer PDF extraction, a browser-only chat thread, and page-level citations. Scanned pages need OCR before upload. Merged tables or cross-page comparisons may be incomplete. Provider review can still miss an unsupported claim, so the citation remains the evidence to check when using an answer for a decision. Deployment needs HTTPS and rate limiting suited to its traffic.
+The app uses text-layer PDF extraction and page-level citations. Scanned pages need OCR before upload. Merged tables or cross-page comparisons may be incomplete. Provider review can still miss an unsupported claim, so the citation remains the evidence to check when using an answer for a decision. Deployment needs HTTPS and rate limiting suited to its traffic.
 
 ## Development checks
 
@@ -145,6 +145,10 @@ December 12, 2026, before the chat and retrieval refinements described above. Th
 | p95 response time | 19 ms | 8.55 s |
 
 Local mode passed all six exact table lookups. It returned an unrelated quotation passage for the missing cancellation-policy question. Gemini answered the overview, plan count, and cheapest-plan follow-up, but declined both wrapped-row lookups. Neither mode completed the cross-page table comparison. These synthetic fixtures provide a baseline for this setup. PDF layout, wording, model output, and provider availability can change the results.
+
+## Document conversations
+
+Select a ready PDF in the document list to open its conversation. Turns are saved to your account and can be reopened after a refresh or sign-in. Use **Load earlier messages** to page back through long conversations. Deleting a PDF removes its conversation. Activating a replacement starts a fresh conversation and removes the old one with the retired version.
 
 ## Accounts and sessions
 

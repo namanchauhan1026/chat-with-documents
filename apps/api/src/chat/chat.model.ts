@@ -46,7 +46,7 @@ export async function retrieveChunks(pool: Pool, userId: string, vector: number[
         SELECT c.id AS "chunkId", d.id AS "documentId", d.title, v.id AS "versionId",
                v.version_number AS "versionNumber", c.page_number AS "pageNumber", c.content,
                c.table_data AS "tableData",
-               CASE WHEN $6::boolean AND c.table_data IS NULL THEN (
+               CASE WHEN $6::boolean THEN (
                  SELECT count(*)::integer FROM unnest(query.keywords) AS keyword
                  WHERE keyword = ANY(tsvector_to_array(to_tsvector('english', c.content)))
                ) ELSE 0 END AS "keywordHits",
@@ -61,7 +61,7 @@ export async function retrieveChunks(pool: Pool, userId: string, vector: number[
       )
       (SELECT * FROM scoped WHERE "tableData" IS NULL ORDER BY similarity DESC, "chunkId" LIMIT 10)
       UNION
-      (SELECT * FROM scoped WHERE "keywordHits" >= 2
+      (SELECT * FROM scoped WHERE "tableData" IS NULL AND "keywordHits" >= 2
        ORDER BY "keywordHits" DESC, similarity DESC, "chunkId" LIMIT 4)
       UNION
       (SELECT scoped.* FROM scoped CROSS JOIN query
@@ -89,7 +89,7 @@ export async function retrieveChunks(pool: Pool, userId: string, vector: number[
        ) DESC, similarity DESC, "chunkId" LIMIT 20)
       UNION
       (SELECT * FROM scoped WHERE $6::boolean AND "tableData" IS NOT NULL
-       ORDER BY similarity DESC, "chunkId" LIMIT 4)
+       ORDER BY ("keywordHits" >= 2) DESC, similarity DESC, "chunkId" LIMIT 6)
       ORDER BY similarity DESC, "chunkId"
     `, [userId, JSON.stringify(vector), documentId ?? null, embeddingModel, normalizeFiscalYears(question), includeRelatedTables]);
     return rows;

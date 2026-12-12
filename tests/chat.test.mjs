@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { Pool } from 'pg';
 import { createGeminiChat } from '../apps/api/src/chat/gemini-chat.ts';
 import { createChatService } from '../apps/api/src/chat/chat.service.ts';
+import { createChatHistoryService } from '../apps/api/src/chat/chat-history.service.ts';
 import { extractAnswer } from '../apps/api/src/chat/chat.evidence.ts';
 import { createPdf } from './fixtures/pdf.mjs';
 import { equipmentReport } from './fixtures/tables.mjs';
@@ -354,4 +355,95 @@ test('whole-document Gemini answers bypass passage similarity and preserve page 
   });
   assert.equal(localAnswer.answer.segments[0].text, pages[0]);
   assert.deepEqual(await service(other.id, { question, documentId: file.id }), { error: 'not_found', httpStatus: 404 });
+});
+
+test('saves separate document chats, reuses verified context, and removes retired history', async (t) => {
+  const admin = poolFrom('TEST_DATABASE_ADMIN_URL');
+  const runtime = poolFrom('TEST_DATABASE_URL');
+  const suffix = randomUUID();
+  const emails = ['history-owner-', 'history-other-'].map((prefix) => prefix + suffix + '@example.test');
+  t.after(async () => {
+    try {
+      await admin.query('DELETE FROM virallens.accounts WHERE email = ANY($1)', [emails]);
+    } finally {
+      await Promise.all([admin.end(), runtime.end()]);
+    }
+  });
+
+  const owner = await signUp(emails[0]);
+  const other = await signUp(emails[1]);
+  const policy = await upload(owner, 'Customer refunds', createPdf([originalQuote]));
+  const alternate = await upload(owner, 'Different refunds', createPdf([updatedQuote]));
+  await waitUntilReady(owner, [policy.id, alternate.id]);
+
+  const path = (document) => `chat/documents/${document.id}/${document.versionId}`;
+  const list = (document, user = owner, query = '') => api(path(document) + query, { headers: { Cookie: user.cookie } });
+  const turn = { id: randomUUID(), question, answerMode: 'local' };
+  const ask = (document, input = turn) => api(path(document), {
+    method: 'POST',
+    headers: { Origin: origin, Cookie: owner.cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+
+  assert.equal((await list(policy, other)).status, 404);
+  assert.deepEqual(await (await list(policy)).json(), { turns: [] });
+  const response = await ask(policy);
+  assert.equal(response.status, 200);
+  const saved = await response.json();
+  assert.equal(saved.id, turn.id);
+  assert.equal(saved.answer.segments[0].text, originalQuote);
+  assert.equal(saved.answer.segments[0].citations[0].versionId, policy.versionId);
+  assert.deepEqual(await (await ask(policy)).json(), saved);
+  assert.equal((await ask(policy, { ...turn, question: 'Another question' })).status, 409);
+  assert.deepEqual(await (await list(policy)).json(), { turns: [saved] });
+  assert.deepEqual(await (await list(alternate)).json(), { turns: [] });
+  const alternateAnswer = await (await ask(alternate)).json();
+  assert.equal(alternateAnswer.answer.segments[0].text, updatedQuote);
+
+  const service = createChatHistoryService(runtime, async (userId, input) => {
+    assert.equal(userId, owner.id);
+    assert.equal(input.documentId, policy.id);
+    assert.deepEqual(input.previousQuestions, [question]);
+    assert.deepEqual(input.previousAnswers, [originalQuote]);
+    return { answer: { status: 'not_found', segments: [] } };
+  });
+  assert.ok((await service.ask(owner.id, policy.id, policy.versionId, {
+    id: randomUUID(), question: 'Does that start on the purchase date?',
+  })).turn);
+
+  // Seed older messages to exercise the pagination boundary without hitting the question rate limit.
+  await admin.query(`
+    INSERT INTO virallens.chat_turns (id, user_id, version_id, question, answer)
+    SELECT gen_random_uuid(), $1, $2, 'Saved question ' || number, '{"status":"not_found","segments":[]}'::jsonb
+    FROM generate_series(1, 25) AS number
+  `, [owner.id, policy.versionId]);
+  const latest = await (await list(policy)).json();
+  assert.equal(latest.turns.length, 25);
+  assert.equal(latest.turns.at(-1).question, 'Saved question 25');
+  const older = await (await list(policy, owner, '?before=' + latest.before)).json();
+  assert.equal(older.turns.length, 2);
+  assert.deepEqual(older.turns[0], saved);
+  assert.equal(older.before, undefined);
+
+  const replacement = new FormData();
+  replacement.append('file', new Blob([createPdf(['Updated refund terms.'])], { type: 'application/pdf' }), 'Replacement.pdf');
+  const queued = await api(`documents/${policy.id}/versions`, {
+    method: 'POST', headers: { Origin: origin, Cookie: owner.cookie }, body: replacement,
+  });
+  assert.equal(queued.status, 201);
+  const nextVersion = (await queued.json()).document.replacement.versionId;
+  for (let attempt = 0; attempt < 60 && (await list({ ...policy, versionId: nextVersion })).status === 404; attempt++) {
+    await delay(500);
+  }
+  assert.deepEqual(await (await list({ ...policy, versionId: nextVersion })).json(), { turns: [] });
+  assert.equal((await list(policy)).status, 404);
+  assert.equal((await ask(policy)).status, 404);
+  const oldRows = await admin.query('SELECT 1 FROM virallens.chat_turns WHERE version_id = $1', [policy.versionId]);
+  assert.equal(oldRows.rowCount, 0);
+
+  const deleted = await api(`documents/${alternate.id}`, { method: 'DELETE', headers: { Origin: origin, Cookie: owner.cookie } });
+  assert.equal(deleted.status, 204);
+  assert.equal((await list(alternate)).status, 404);
+  const deletedRows = await admin.query('SELECT 1 FROM virallens.chat_turns WHERE version_id = $1', [alternate.versionId]);
+  assert.equal(deletedRows.rowCount, 0);
 });

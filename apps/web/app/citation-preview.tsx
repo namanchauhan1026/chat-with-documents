@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentLoadingTask, RenderTask } from 'pdfjs-dist';
+import { TextWithBullets } from './answer-text';
 
 export interface Citation {
   documentId: string;
@@ -14,8 +15,9 @@ export interface Citation {
   table?: { headers: string[]; cells: string[] };
 }
 
-export function CitationPreview({ citation, onSessionExpired }: {
+export function CitationPreview({ citation, quotes, onSessionExpired }: {
   citation: Citation;
+  quotes: string[];
   onSessionExpired: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -43,9 +45,13 @@ export function CitationPreview({ citation, onSessionExpired }: {
           </table>
         </div>
       ) : (
-        <blockquote className="break-words border-l-2 border-accent pl-3 leading-relaxed text-muted">
-          {citation.quote}
-        </blockquote>
+        <div className="space-y-2">
+          {quotes.map((quote) => (
+            <blockquote key={quote} className="break-words border-l-2 border-accent pl-3 text-muted">
+              <TextWithBullets text={quote} />
+            </blockquote>
+          ))}
+        </div>
       )}
       <button className="quiet-button" type="button" aria-expanded={open}
         onClick={() => setOpen(!open)}>

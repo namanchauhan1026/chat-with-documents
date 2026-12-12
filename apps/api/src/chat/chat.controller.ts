@@ -1,7 +1,8 @@
 import type { Request, Response } from 'express';
 import type { AuthenticatedLocals } from '../auth/auth.middleware.ts';
+import type { ChatHistoryService } from './chat-history.service.ts';
 import type { ChatService } from './chat.service.ts';
-import { chatInputSchema } from './chat.validators.ts';
+import { chatInputSchema, documentChatParams, documentChatSchema, historyQuerySchema } from './chat.validators.ts';
 
 export function createChatController(answerQuestion: ChatService) {
   return async function chat(request: Request, response: Response<unknown, AuthenticatedLocals>) {
@@ -18,4 +19,34 @@ export function createChatController(answerQuestion: ChatService) {
     }
     response.json(result.answer);
   };
+}
+
+export function createChatHistoryController(service: ChatHistoryService) {
+  async function list(request: Request, response: Response<unknown, AuthenticatedLocals>) {
+    const params = documentChatParams.safeParse(request.params);
+    const query = historyQuerySchema.safeParse(request.query);
+    if (!params.success || !query.success) {
+      response.status(400).json({ error: 'invalid_chat_history' });
+      return;
+    }
+    const { documentId, versionId } = params.data;
+    const result = await service.history(response.locals.user.id, documentId, versionId, query.data.before);
+    if ('error' in result) response.status(result.httpStatus).json({ error: result.error });
+    else response.json(result.history);
+  }
+
+  async function ask(request: Request, response: Response<unknown, AuthenticatedLocals>) {
+    const params = documentChatParams.safeParse(request.params);
+    const input = documentChatSchema.safeParse(request.body);
+    if (!params.success || !input.success) {
+      response.status(400).json({ error: 'invalid_question' });
+      return;
+    }
+    const { documentId, versionId } = params.data;
+    const result = await service.ask(response.locals.user.id, documentId, versionId, input.data);
+    if ('error' in result) response.status(result.httpStatus).json({ error: result.error });
+    else response.json(result.turn);
+  }
+
+  return { list, ask };
 }

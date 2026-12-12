@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { extractAnswer, selectEvidence, topicWords, verifyAnswer } from '../apps/api/src/chat/chat.evidence.ts';
 import { createAnswerGenerator } from '../apps/api/src/chat/chat.generator.ts';
-import { createGeminiChat } from '../apps/api/src/chat/gemini-chat.ts';
+import { createGeminiChat, documentQuestion } from '../apps/api/src/chat/gemini-chat.ts';
 import { selectSemanticEvidence } from '../apps/api/src/chat/semantic-evidence.ts';
 
 const source = {
@@ -17,6 +17,15 @@ const source = {
   similarity: 0.87,
 };
 const question = 'How long do customers have to request a refund?';
+
+test('routes a reported count to focused retrieval and a complete list to document coverage', () => {
+  assert.equal(documentQuestion('How many employees did the company have in FY 2025–26?'), undefined);
+  assert.equal(documentQuestion('What was the number of contractors last year?'), undefined);
+  assert.equal(documentQuestion('List all subscription plans in FY 2025–26'), 'inventory');
+  assert.equal(documentQuestion('How many plans are there?'), 'inventory');
+  assert.equal(documentQuestion('what i need to submit'), 'checklist');
+  assert.equal(documentQuestion('What are the submission requirements?'), 'checklist');
+});
 
 test('ranks evidence and keeps only complete quotes with server-owned metadata', () => {
   const evidence = selectEvidence(topicWords(question), [source]);
@@ -232,4 +241,36 @@ test('marks document summaries partial when the index could only supply a sample
   assert.equal(answer.status, 'partial');
   assert.equal(answer.reason, 'limited_coverage');
   assert.equal(answer.segments[0].citations[0].pageNumber, source.pageNumber);
+});
+
+test('keeps five submission checklist points distinct and verifies the text and labels', async () => {
+  const checklist = [
+    ['Repository', 'Share the repository with its commit history.'],
+    ['Run instructions', 'Provide a deployed URL or one command to start the application.'],
+    ['README', 'Explain setup, architecture, trade-offs, and risks.'],
+    ['AI setup', 'Share your main prompts and explain one mistake you caught.'],
+    ['Demo', 'Record a short demo and explain a decision you would defend.'],
+  ];
+  const provider = createGeminiChat('test-key', 'test-model', async (_url, request) => {
+    const input = JSON.parse(JSON.parse(request.body).contents[0].parts[0].text);
+    if (input.sources) {
+      return geminiReply({ status: 'answered', segments: [
+        ...checklist.map(([label, text]) => ({
+          format: 'bullet', label, text, countedItems: [], citations: [{ sourceId: 1, quote: text }],
+        })),
+        { format: 'bullet', label: 'Demo under 2 minutes', text: checklist[4][1],
+          countedItems: [], citations: [{ sourceId: 1, quote: checklist[4][1] }] },
+      ] });
+    }
+    assert.deepEqual(input.segments.map(({ id }) => id), [1, 2, 3, 4, 5]);
+    assert.equal(input.segments[3].text, 'AI setup. Share your main prompts and explain one mistake you caught.');
+    return geminiReply({ supportedSegments: [1, 2, 3, 4, 5] });
+  });
+  const prompt = 'What do I need to submit?';
+  const answer = await provider.answer(prompt, prompt,
+    [{ ...source, content: checklist.map(([, text]) => text).join(' ') }]);
+  assert.equal(answer.status, 'partial');
+  assert.deepEqual(answer.segments.map(({ format, label, text }) => [format, label, text]),
+    checklist.map(([label, text]) => ['bullet', label, text]));
+  assert.deepEqual(answer.segments.map(({ citations }) => citations[0].quote), checklist.map(([, text]) => text));
 });

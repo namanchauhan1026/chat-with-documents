@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
 import { abstain, extractAnswer, selectEvidence, topicWords, verifyAnswer } from './chat.evidence.ts';
+import type { Answer } from './chat.evidence.ts';
 import { createAnswerGenerator } from './chat.generator.ts';
 import type { AnswerGenerator } from './chat.generator.ts';
 import { activeCitationIds, checkScope, readDocumentContext, retrieveChunks } from './chat.model.ts';
@@ -54,7 +55,10 @@ export function createChatService(pool: Pool, options: {
     if (!scope.allowed) return { error: 'not_found', httpStatus: 404 } as const;
 
     const message = conversationalReply(question);
-    if (message) return { answer: { status: 'answered', message, segments: [] } } as const;
+    if (message) {
+      const answer: Answer = { status: 'answered', message, segments: [] };
+      return { answer };
+    }
     if (!scope.ready) return { answer: abstain() };
     let searchQuestion = question;
     if (gemini) {
@@ -70,7 +74,9 @@ export function createChatService(pool: Pool, options: {
       return { answer: abstain() };
     }
 
-    const contextKind = gemini && documentId && (documentQuestion(question) ?? documentQuestion(searchQuestion));
+    const requestedCoverage = gemini && documentId && documentQuestion(question);
+    const contextKind = gemini && documentId && (documentQuestion(searchQuestion) ??
+      (requestedCoverage === 'overview' || requestedCoverage === 'checklist' ? requestedCoverage : undefined));
     const tableQuestion = normalizeTableQuestion(searchQuestion);
     let chunks;
     let coverage;

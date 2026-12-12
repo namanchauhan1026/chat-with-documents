@@ -31,7 +31,7 @@ export interface Answer {
   status: 'answered' | 'partial' | 'not_found';
   reason?: 'insufficient_evidence' | 'possible_conflict' | 'invalid_evidence' | 'source_changed' | 'limited_coverage';
   message?: string;
-  segments: { text: string; citations: Citation[] }[];
+  segments: { text: string; citations: Citation[]; format?: 'bullet'; label?: string }[];
 }
 
 export function normalizeQuote(text: string) {

@@ -8,6 +8,12 @@ export const chatInputSchema = z.strictObject({
   answerMode: z.enum(['local', 'ollama', 'gemini']).optional(),
 });
 
+export const documentChatSchema = chatInputSchema.pick({ question: true, answerMode: true }).extend({ id: z.uuid() });
+export const documentChatParams = z.object({ documentId: z.uuid(), versionId: z.uuid() });
+export const historyQuerySchema = z.strictObject({
+  before: z.string().regex(/^[1-9]\d{0,18}$/).refine((value) => value.length < 19 || value <= '9223372036854775807').optional(),
+});
+
 export const draftSchema = z.strictObject({
   status: z.enum(['answered', 'partial', 'not_found', 'conflicting']),
   segments: z.array(z.strictObject({
@@ -20,4 +26,5 @@ export const draftSchema = z.strictObject({
 });
 
 export type ChatInput = z.infer<typeof chatInputSchema>;
+export type DocumentChatInput = z.infer<typeof documentChatSchema>;
 export type AnswerDraft = z.infer<typeof draftSchema>;

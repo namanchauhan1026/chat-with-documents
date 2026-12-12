@@ -66,6 +66,8 @@ async function fetchDocuments(onSessionExpired: () => void, signal?: AbortSignal
 
 export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () => void }) {
   const [mobileView, setMobileView] = useState<'chat' | 'documents'>('chat');
+  const [selectedId, setSelectedId] = useState<string>();
+  const [answerLocally, setAnswerLocally] = useState(false);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -186,7 +188,7 @@ export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () =
     }
   }
 
-  const readyDocuments = documents.filter(({ status }) => status === 'ready');
+  const selected = documents.find(({ id, status }) => id === selectedId && status === 'ready');
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -227,11 +229,17 @@ export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () =
             <ul className="mt-4 space-y-2.5" aria-label="Uploaded PDFs"
               aria-busy={loading}>
               {documents.map((document) => (
-                <li className="min-w-0 rounded-xl border border-line bg-white px-3 py-3" key={document.id}>
-                  <div className="flex min-w-0 items-center gap-2.5">
+                <li className={`min-w-0 rounded-xl border px-3 py-3 ${selected?.id === document.id ? 'border-blue-300 bg-wash' : 'border-line bg-white'}`}
+                  key={document.id}>
+                  <button className="flex w-full min-w-0 items-center gap-2.5 rounded-lg text-left enabled:hover:text-accent"
+                    type="button" disabled={document.status !== 'ready'} aria-pressed={selected?.id === document.id}
+                    onClick={() => {
+                      setSelectedId(document.id);
+                      setMobileView('chat');
+                    }}>
                     <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-lg bg-wash text-[10px] font-bold text-accent">PDF</span>
-                    <p className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{document.title}</p>
-                  </div>
+                    <span className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{document.title}</span>
+                  </button>
                   <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
                     <span className={`rounded-full px-2 py-1 font-semibold ${statusColors[document.status]}`}>
                       {statusLabels[document.status]}
@@ -290,8 +298,22 @@ export function DocumentWorkspace({ onSessionExpired }: { onSessionExpired: () =
           )}
         </section>
         <div id="workspace-chat" className={`min-h-0 min-w-0 lg:block ${mobileView === 'chat' ? 'block' : 'hidden'}`}>
-          <ChatPanel documents={readyDocuments} onSessionExpired={onSessionExpired}
-            onOpenDocuments={() => setMobileView('documents')} />
+          {selected ? (
+            <ChatPanel key={selected.versionId} document={selected} onSessionExpired={onSessionExpired}
+              answerLocally={answerLocally} onAnswerLocally={setAnswerLocally} />
+          ) : (
+            <section className="workspace-scroll chat-welcome grid h-full place-items-center bg-white p-5 text-center">
+              <div className="max-w-sm">
+                <h2 className="text-2xl font-semibold tracking-tight">Chat with a PDF</h2>
+                <p className="mt-2 text-sm leading-relaxed text-muted">
+                  {documents.length ? 'Select a ready PDF to start or reopen its conversation.' : 'Upload a PDF to start a conversation.'}
+                </p>
+                <button className="quiet-button mt-4 lg:hidden" type="button" onClick={() => setMobileView('documents')}>
+                  Open documents
+                </button>
+              </div>
+            </section>
+          )}
         </div>
       </div>
       {deleteTarget && (
