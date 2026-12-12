@@ -140,9 +140,11 @@ test('interprets a follow-up and computes a count from exact cited names', async
     });
     return geminiReply({ supportedSegments: [1] });
   });
-  const searchQuestion = await provider.interpret(question, previous);
-  assert.deepEqual(calls[0], { question, previousQuestions: previous });
+  const previousAnswers = ['The plans are Starter, Growth, and Enterprise.'];
+  const searchQuestion = await provider.interpret(question, previous, false, previousAnswers);
+  assert.deepEqual(calls[0], { question, previousQuestions: previous, previousAnswers });
   const answer = await provider.answer(question, searchQuestion, [{ ...source, content: quote }]);
+  assert.equal(calls[1].previousAnswers, undefined);
   assert.equal(answer.status, 'answered');
   assert.equal(answer.segments[0].text, 'The document lists 3: Starter, Growth, Enterprise.');
   assert.equal(answer.segments[0].citations[0].quote, quote);
@@ -190,6 +192,29 @@ test('abstains when a cited list is incomplete even if the names are real', asyn
   });
   const answer = await provider.answer('How many plans?', 'How many plans?', [{ ...source, content: quote }]);
   assert.deepEqual(answer, { status: 'not_found', reason: 'invalid_evidence', segments: [] });
+});
+
+test('allows cited fiscal years and preserves measurement bounds in Gemini answers', async () => {
+  const headers = ['Metric', 'Unit', 'FY 2025-26 Current year', 'FY 2024-25 Previous year'];
+  const cells = ['Volatile organic compounds (VOC)', 'mg/m3', '<4.2', '<5.1'];
+  const quote = cells.join(' ');
+  const question = 'Compare VOC in FY 2025–2026 and FY 2024–25.';
+  const supported = 'VOC was below 4.2 mg/m3 in FY 2025–2026 and below 5.1 mg/m3 in FY 2024–25.';
+  const provider = createGeminiChat('test-key', 'test-model', async (_url, request) => {
+    const input = JSON.parse(JSON.parse(request.body).contents[0].parts[0].text);
+    if (input.sources) {
+      assert.deepEqual(input.sources[0].table, { headers, cells });
+      return geminiReply({ status: 'answered', segments: [supported, 'VOC was 4.2 mg/m3.'].map((text) =>
+        ({ text, countedItems: [], citations: [{ sourceId: 1, quote }] })) });
+    }
+    assert.deepEqual(input.segments.map(({ text }) => text), [supported]);
+    return geminiReply({ supportedSegments: [1] });
+  });
+  const answer = await provider.answer(question, question,
+    [{ ...source, content: quote, similarity: 0.1, tableData: { headers, rows: [cells] } }]);
+  assert.equal(answer.status, 'partial');
+  assert.deepEqual(answer.segments.map((segment) => segment.text), [supported]);
+  assert.deepEqual(answer.segments[0].citations[0].table, { headers, cells });
 });
 
 test('marks document summaries partial when the index could only supply a sample', async () => {

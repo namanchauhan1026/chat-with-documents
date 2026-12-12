@@ -1,11 +1,13 @@
 import type { TableData } from './types.ts';
 
-interface TextRun {
+export interface TextRun {
   text: string;
   x: number;
   y: number;
   width: number;
   height: number;
+  spaceBefore?: boolean;
+  spaceAfter?: boolean;
 }
 
 interface Line {
@@ -14,9 +16,9 @@ interface Line {
   cells: { text: string; x: number; end: number }[];
 }
 
-type PageBlock = { text: string } | { table: TableData };
+type PageBlock = { y: number } & ({ text: string } | { table: TableData });
 
-const numberCell = /^(?:[+-]?\s*[$€£]?\s*\d[\d.,]*)(?:\s*(?:%|[\p{L}µ°][\p{L}\dµ°/²³-]*))?$/u;
+const numberCell = /^(?:[<>≤≥]\s*)?[+−-]?\s*[$€£]?\s*\d[\d.,]*(?:\s*(?:%|[\p{L}µ°][\p{L}\dµ°/²³-]*))?$/u;
 const rowLimit = 6;
 
 function groupLines(runs: TextRun[]): Line[] {
@@ -89,7 +91,7 @@ function readTable(header: Line, body: Line[]) {
   return { headers, rows };
 }
 
-export function readPageLayout(runs: TextRun[], chunkSize: number) {
+export function readPageLayout(runs: TextRun[], chunkSize: number, detectTables = true) {
   const lines = groupLines(runs);
   const blocks: PageBlock[] = [];
   let uncertainTable = false;
@@ -99,14 +101,14 @@ export function readPageLayout(runs: TextRun[], chunkSize: number) {
     if (previous && last && 'text' in last) {
       last.text += (previous.y - line.y > Math.max(2, line.height) * 1.7 ? '\n\n' : ' ') + text;
     } else {
-      blocks.push({ text });
+      blocks.push({ text, y: line.y });
     }
   }
 
   for (let index = 0; index < lines.length;) {
     const line = lines[index];
     const next = lines[index + 1];
-    const startsTable = line.cells.length > 1 &&
+    const startsTable = detectTables && line.cells.length > 1 &&
       (hasNumericColumn(line) || (next && inSameBlock(line, next) && hasNumericColumn(next)));
     if (!startsTable) {
       addProse(line, lines[index - 1]);
@@ -121,21 +123,10 @@ export function readPageLayout(runs: TextRun[], chunkSize: number) {
     }
 
     const table = readTable(line, lines.slice(index + 1, end));
-    const headerLength = table?.headers.join(' ').length ?? 0;
-    if (table && table.rows.every((row) => headerLength + row.join(' ').length < chunkSize)) {
-      let group: string[][] = [];
-      let length = headerLength;
-      for (const row of table.rows) {
-        const rowLength = row.join(' ').length + 1;
-        if (group.length === rowLimit || length + rowLength > chunkSize) {
-          blocks.push({ table: { headers: table.headers, rows: group } });
-          group = [];
-          length = headerLength;
-        }
-        group.push(row);
-        length += rowLength;
-      }
-      if (group.length) blocks.push({ table: { headers: table.headers, rows: group } });
+    if (table) {
+      const result = splitTable(table, line.y, chunkSize);
+      blocks.push(...result.blocks);
+      uncertainTable ||= result.skipped;
     } else {
       uncertainTable = true;
     }
@@ -143,4 +134,28 @@ export function readPageLayout(runs: TextRun[], chunkSize: number) {
   }
 
   return { blocks, uncertainTable, hasText: lines.length > 0 };
+}
+
+export function splitTable({ headers, rows }: TableData, y: number, chunkSize: number) {
+  const blocks: PageBlock[] = [];
+  const headerLength = headers.join(' ').length;
+  let group: string[][] = [];
+  let length = headerLength;
+  let skipped = false;
+  for (const row of rows) {
+    const rowLength = row.join(' ').length + 1;
+    if (headerLength + rowLength > chunkSize) {
+      skipped = true;
+      continue;
+    }
+    if (group.length === rowLimit || length + rowLength > chunkSize) {
+      blocks.push({ table: { headers, rows: group }, y });
+      group = [];
+      length = headerLength;
+    }
+    group.push(row);
+    length += rowLength;
+  }
+  if (group.length) blocks.push({ table: { headers, rows: group }, y });
+  return { blocks, skipped };
 }

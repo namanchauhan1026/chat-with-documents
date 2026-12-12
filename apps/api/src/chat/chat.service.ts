@@ -6,7 +6,7 @@ import { activeCitationIds, checkScope, readDocumentContext, retrieveChunks } fr
 import { createGeminiChat, documentQuestion } from './gemini-chat.ts';
 import type { GeminiChat } from './gemini-chat.ts';
 import { selectSemanticEvidence } from './semantic-evidence.ts';
-import { selectTableEvidence } from './table-evidence.ts';
+import { normalizeTableQuestion, selectTableEvidence } from './table-evidence.ts';
 import type { ChatInput } from './chat.validators.ts';
 
 type LocalEmbedder = Awaited<ReturnType<typeof import('@virallens/embeddings').createEmbedder>>;
@@ -26,6 +26,18 @@ async function embedQuestion(question: string) {
   return vector;
 }
 
+function conversationalReply(question: string) {
+  const phrase = question.toLowerCase().replace(/[.!?]+$/, '').trim();
+  if (/^(?:hi|hello|hey)(?: there)?$/.test(phrase)) return 'Hi! What would you like to know about your documents?';
+  if (/^(?:thanks|thank you|thanks a lot|thank you so much)$/.test(phrase)) return 'You’re welcome!';
+}
+
+function isDirectTableQuestion(question: string) {
+  return /^\s*(?:what (?:is|are|was|were)\b|how many\b|how much\b)/i.test(question) &&
+    !/\b(?:compare|difference|sum|combined|total|average|highest|lowest|more than|less than|greater than|at least|at most|both|if|or|why|should|exceed|under|above|safe|maximum|minimum|limit|threshold|acceptable|recommended)\b/i.test(question) &&
+    !/\band\b|[<>≤≥]|\d\s*%/.test(question.toLowerCase());
+}
+
 export function createChatService(pool: Pool, options: {
   embed?: (question: string) => Promise<number[]>;
   generate?: AnswerGenerator;
@@ -35,17 +47,19 @@ export function createChatService(pool: Pool, options: {
   const configuredGemini = options.gemini ?? (options.generate ? undefined : createGeminiChat());
   const configuredGenerator = options.generate ?? (configuredGemini ? undefined : createAnswerGenerator());
 
-  return async function answerQuestion(userId: string, { question, documentId, previousQuestions = [], answerMode }: ChatInput) {
+  return async function answerQuestion(userId: string, { question, documentId, previousQuestions = [], previousAnswers = [], answerMode }: ChatInput) {
     const gemini = !answerMode || answerMode === 'gemini' ? configuredGemini : undefined;
     const generate = !answerMode || answerMode === 'ollama' ? configuredGenerator : undefined;
     const scope = await checkScope(pool, userId, documentId);
     if (!scope.allowed) return { error: 'not_found', httpStatus: 404 } as const;
 
+    const message = conversationalReply(question);
+    if (message) return { answer: { status: 'answered', message, segments: [] } } as const;
     if (!scope.ready) return { answer: abstain() };
     let searchQuestion = question;
     if (gemini) {
       try {
-        const interpreted = await gemini.interpret(question, previousQuestions, Boolean(documentId));
+        const interpreted = await gemini.interpret(question, previousQuestions, Boolean(documentId), previousAnswers);
         if (interpreted === undefined) return { answer: abstain('invalid_evidence') };
         if (!interpreted && !(documentId && documentQuestion(question))) return { answer: abstain() };
         searchQuestion = interpreted || question;
@@ -57,6 +71,7 @@ export function createChatService(pool: Pool, options: {
     }
 
     const contextKind = gemini && documentId && (documentQuestion(question) ?? documentQuestion(searchQuestion));
+    const tableQuestion = normalizeTableQuestion(searchQuestion);
     let chunks;
     let coverage;
     let vector: number[] = [];
@@ -70,19 +85,21 @@ export function createChatService(pool: Pool, options: {
       } catch {
         return { error: 'embedding_unavailable', httpStatus: 503 } as const;
       }
-      chunks = await retrieveChunks(pool, userId, vector, searchQuestion, documentId, Boolean(gemini));
+      chunks = await retrieveChunks(pool, userId, vector, tableQuestion, documentId, Boolean(gemini));
     }
 
     let answer;
-    if (gemini) {
+    const tableEvidence = selectTableEvidence(tableQuestion, chunks);
+    if (tableEvidence.length && (!gemini || (!coverage && isDirectTableQuestion(question)))) {
+      answer = verifyAnswer(extractAnswer(tableEvidence), tableEvidence);
+    } else if (gemini) {
       try {
         answer = await gemini.answer(question, searchQuestion, chunks, coverage);
       } catch {
         return { error: 'answer_provider_unavailable', httpStatus: 502 } as const;
       }
     } else {
-      const tableEvidence = selectTableEvidence(question, chunks);
-      let evidence = tableEvidence.length ? tableEvidence : selectEvidence(topicWords(question), chunks);
+      let evidence = selectEvidence(topicWords(question), chunks);
       if (!evidence.length) {
         try {
           evidence = await selectSemanticEvidence(question, vector, chunks, async (passages) =>
@@ -95,7 +112,7 @@ export function createChatService(pool: Pool, options: {
       if (!evidence.length) return { answer: abstain() };
 
       try {
-        const draft = generate && !tableEvidence.length ? await generate(question, evidence) : extractAnswer(evidence);
+        const draft = generate ? await generate(question, evidence) : extractAnswer(evidence);
         answer = verifyAnswer(draft, evidence);
       } catch {
         return { error: 'answer_provider_unavailable', httpStatus: 502 } as const;

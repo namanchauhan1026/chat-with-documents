@@ -1,5 +1,6 @@
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { readPageLayout } from './page-layout.ts';
+import { readPageLayout, splitTable } from './page-layout.ts';
+import { readTaggedTables, readTextRuns } from './tagged-tables.ts';
 import type { ParseReport, TableData } from './types.ts';
 
 const maxPages = 300;
@@ -60,20 +61,25 @@ export async function extractPdfText(bytes: Uint8Array) {
     let characters = 0;
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
       const page = await pdf.getPage(pageNumber);
-      const { items } = await page.getTextContent();
-      const runs: Parameters<typeof readPageLayout>[0] = [];
-      for (const item of items) {
-        if (!('str' in item)) continue;
-        const text = item.str.replaceAll('\0', '').trim();
-        characters += item.str.length;
-        if (characters > maxCharacters) throw new PdfError('extraction_limit', report);
-        if (!text) continue;
-        runs.push({ text, x: item.transform[4], y: item.transform[5], width: item.width, height: item.height });
+      const content = await page.getTextContent({ includeMarkedContent: true });
+      const text = readTextRuns(content.items);
+      characters += text.characters;
+      if (characters > maxCharacters) throw new PdfError('extraction_limit', report);
+      const tree = text.marked.size ? await page.getStructTree().catch(() => null) : null;
+      const tagged = readTaggedTables(tree, text.marked);
+      const { blocks, uncertainTable } = readPageLayout(text.runs.filter((run) =>
+        !tagged.consumed.has(run) && !tagged.notes.has(run)), chunkSize);
+      const notes = readPageLayout([...tagged.notes], chunkSize, false);
+      blocks.push(...notes.blocks);
+      let uncertain = uncertainTable || tagged.uncertain;
+      for (const { table, y } of tagged.tables) {
+        const result = splitTable(table, y, chunkSize);
+        blocks.push(...result.blocks);
+        uncertain ||= result.skipped;
       }
-
-      const { blocks, uncertainTable, hasText } = readPageLayout(runs, chunkSize);
-      if (!hasText) report.pagesWithoutText?.push(pageNumber);
-      if (uncertainTable) (report.pagesWithUncertainTables ??= []).push(pageNumber);
+      blocks.sort((a, b) => b.y - a.y);
+      if (!text.runs.length) report.pagesWithoutText?.push(pageNumber);
+      if (uncertain) (report.pagesWithUncertainTables ??= []).push(pageNumber);
       for (const block of blocks) {
         if ('table' in block) {
           const { headers, rows } = block.table;

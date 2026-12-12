@@ -130,7 +130,7 @@ The initial unpaced Gemini run returned HTTP `502` for 24 of 30 questions. The A
 
 ### Measured baseline
 
-December 12, 2026. The local Docker stack used BGE embeddings for similarity retrieval. The Gemini run used live `gemini-3.1-flash-lite` with 15 seconds between the start of each question. Reviewing the results identified two equivalent phrasings for “required” and “before.” The recorded responses were rescored with the expanded rubric.
+December 12, 2026, before the chat and retrieval refinements described above. The local Docker stack used BGE embeddings for similarity retrieval. The Gemini run used live `gemini-3.1-flash-lite` with 15 seconds between the start of each question. Reviewing the results identified two equivalent phrasings for “required” and “before.” The recorded responses were rescored with the expanded rubric.
 
 | Measure | Local | Gemini Flash-Lite |
 | --- | ---: | ---: |
@@ -182,9 +182,11 @@ To enable the staged secret scan, run `git config --local core.hooksPath .githoo
 
 The worker extracts the text layer from up to 300 pages, groups it into page-scoped chunks, and stores 384-dimensional embeddings in PostgreSQL. A successful first version becomes active in the same transaction. Encrypted PDFs and PDFs without readable text show an error. A ready PDF can still report individual pages without readable text. OCR is a later feature.
 
-Table lookups support searchable PDFs with a header on each page, aligned numeric columns, and a row label in the first column. The worker keeps complete rows, repeats headers in each chunk, and can join labels that wrap onto a nearby line. Ask for a named row and column, such as “What is the throughput for Powder Mixer?” An explicit unit in the header, such as `Throughput (kg/h)`, is returned with a bare number. Citations show the row and its headers, and open the original page.
+The worker uses embedded table tags when available. This preserves text cells, wrapped headings, column groups with explicit spans, and rows whose values are visually offset. For untagged PDFs, it uses text positions to recognize regular numeric tables. It keeps complete rows with their headers and original page number.
 
-Check **Extraction gaps** for pages with missing text or a detected table layout the worker could not verify. Uncertain rows are excluded from search. Tables with merged or irregular cells, headers carried over from an earlier page, and scanned tables may be missed or skipped. Re-upload a PDF indexed before table support to make its table cells searchable. Run `npm run test:layout` for the synthetic layout checks.
+Ask for a row and a column, such as “What was SOx in FY 2025–26?” A numeric answer can include the unit recorded in the row or heading and preserves bounds like `<4.2`. Citations show the row and headers and open the original PDF page.
+
+Check **Extraction gaps** for missing text or a detected table layout the worker could not verify. A flagged page can still contain searchable text and verified rows. Tables with ambiguous merged cells, missing continuation headers, or image-only text can still have gaps. Scans need OCR before upload. Upload an existing PDF again to create an index with the updated parser. Run `npm run test:layout` for the synthetic layout checks.
 
 The worker downloads the quantized [`Xenova/bge-small-en-v1.5`](https://huggingface.co/Xenova/bge-small-en-v1.5) weights on the first text-bearing upload. It runs inference locally. Docker persists weights in the `embedding-cache` volume, and native development uses `.cache/embeddings` by default. Set `EMBEDDINGS_CACHE_DIR` to choose a native cache path. Set `EMBEDDINGS_OFFLINE=1` after warming the cache to disable remote model access. Document text stays in the app during indexing.
 
@@ -204,9 +206,9 @@ Deletion removes data from the live app database. Files already downloaded, data
 
 ## Verified answers
 
-Once a PDF is **Ready**, use **Ask your documents** to search all ready PDFs or select a single PDF. Each source shows the verified quote, document version, and page. **Open page** previews that page in the workspace. The question thread is kept in the current browser tab and clears on reload or sign-out.
+Once a PDF is **Ready**, use **Ask your documents** to search all ready PDFs or select a single PDF. Answers appear first. Open **Sources** to see the verified quote, document version, and page. **Open page** previews that page in the workspace. Press Enter to send or Shift+Enter for a new line. The question thread is kept in the current browser tab and clears on reload or sign-out.
 
-The authenticated `POST /api/chat` endpoint accepts a `question`, an optional `documentId`, and up to two `previousQuestions`. Send it from the same browser origin as the app. The API embeds the question locally and ranks passages from the signed-in user's active, ready PDF versions with pgvector cosine similarity.
+The authenticated `POST /api/chat` endpoint accepts a `question`, an optional `documentId`, and up to two prior questions and answers for follow-up context. Send it from the same browser origin as the app. The API embeds the question locally and ranks passages from the signed-in user's active, ready PDF versions with pgvector cosine similarity.
 
 The default mode returns complete sentences directly from verified source chunks. When keyword matching finds no sentence, the API compares the question to individual source sentences using the local embedding model. This can find paraphrases such as “getting my money back” for “request a refund.” If the matches are weak or two different sentences score nearly the same, the API abstains.
 
@@ -216,9 +218,9 @@ An answer includes the document title, version, page, exact quote, and URL for t
 
 Create a key in [Google AI Studio](https://aistudio.google.com/api-keys) and set `GEMINI_API_KEY` in the project's private `.env` for Docker, `.env.host-db` when using Docker with host PostgreSQL, or `.env.local-db` for native development. The API defaults to `gemini-3.1-flash-lite`. Set `GEMINI_MODEL` to use another Gemini model that supports structured JSON output. Recreate the Docker API with `docker compose up -d --no-deps api` using the same Compose file and environment options as startup, or restart the native API.
 
-Gemini turns questions and follow-ups into standalone search questions, then writes short answers from the retrieved passages. For an overview or count about a selected PDF, the API reads its indexed text in page order even when the question has few matching words. Small indexes fit in full. Larger indexes supply a sample of excerpts, so an overview may be partial and a count requires evidence of a complete list. The server checks exact quotes and numeric details, calculates counts from distinct cited names, and uses a separate model request to review each claim. Model review can still make mistakes.
+Gemini uses recent answers to resolve follow-up references and retrieves fresh evidence for the new question. Retrieval combines local BGE similarity with keyword and table-row matches. Existing indexes work with this search. Gemini answers a simple lookup in a short sentence and can expand when asked for detail. The server handles greetings and thanks locally. A direct lookup for a named table row and unit can return the verified cell without an additional generation request. For an overview or count about a selected PDF, the API reads its indexed text in page order even when the question has few matching words. Small indexes fit in full. Larger indexes supply a sample of excerpts, so an overview may be partial and a count requires evidence of a complete list. The server checks exact quotes and numeric details, calculates counts from distinct cited names, and uses a separate model request to review each claim. Model review can still make mistakes.
 
-When enabled, Gemini takes precedence over Ollama. The questions and selected excerpts are sent to Google. For a small PDF, a summary or count can send all of its indexed text. Originals, account identifiers, and database IDs stay in the app. Select **Answer locally** to use extractive answers for that question without sending its text or evidence to Gemini or Ollama. Leave the provider settings unset for a local-only installation. Google's terms describe different handling for paid and unpaid requests. Use local answers for confidential documents if you are using unpaid Gemini quota. [Gemini API data terms](https://aistudio.google.com/docs/terms#data-use-unpaid)
+When enabled, Gemini takes precedence over Ollama. Questions, eligible recent chat context, and selected excerpts are sent to Google. For a small PDF, a summary or count can send all of its indexed text. Originals, account identifiers, and database IDs stay in the app. Select **Answer locally** to use extractive answers for that question without sending its text or evidence to Gemini or Ollama. Leave the provider settings unset for a local-only installation. Google's terms describe different handling for paid and unpaid requests. Use local answers for confidential documents if you are using unpaid Gemini quota. [Gemini API data terms](https://aistudio.google.com/docs/terms#data-use-unpaid)
 
 ### Local Ollama evidence selection
 

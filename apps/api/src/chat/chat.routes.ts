@@ -31,7 +31,7 @@ export function createChatRouter(pool: Pool, auth: AuthMiddleware) {
     auth.requireUser,
     auth.requireSameOrigin,
     limitQuestions,
-    express.json({ limit: '12kb' }),
+    express.json({ limit: '16kb' }),
     createChatController(createChatService(pool)),
   );
 

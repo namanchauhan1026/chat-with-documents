@@ -1,9 +1,10 @@
 import { z } from 'zod';
 
 export const chatInputSchema = z.strictObject({
-  question: z.string().trim().min(3).max(500),
+  question: z.string().trim().min(2).max(500),
   documentId: z.uuid().optional(),
-  previousQuestions: z.array(z.string().trim().min(3).max(500)).max(2).optional(),
+  previousQuestions: z.array(z.string().trim().min(2).max(500)).max(2).optional(),
+  previousAnswers: z.array(z.string().trim().max(450)).max(2).optional(),
   answerMode: z.enum(['local', 'ollama', 'gemini']).optional(),
 });
 

@@ -86,6 +86,11 @@ test('chat returns verified evidence from active files and keeps tenants separat
     assert.equal((await chat(undefined, { question })).status, 401);
     assert.equal((await chat(owner, { question }, 'https://untrusted.example')).status, 403);
     assert.equal((await chat(owner, { question, userId: other.id })).status, 400);
+    const greeted = await chat(other, { question: 'Hi' });
+    assert.equal(greeted.status, 200);
+    assert.deepEqual(await greeted.json(), {
+      status: 'answered', message: 'Hi! What would you like to know about your documents?', segments: [],
+    });
     const empty = await chat(owner, { question });
     assert.equal(empty.status, 200);
     assert.deepEqual(await empty.json(), { status: 'not_found', reason: 'insufficient_evidence', segments: [] });
@@ -183,6 +188,24 @@ test('chat returns verified evidence from active files and keeps tenants separat
       cells: ['Powder Mixer', '42', '8'],
     });
     assert.equal((await api(url.slice(5), { headers: { Cookie: other.cookie } })).status, 200);
+    const followUp = 'How many kilograms per hour can the Powder Mixer process?';
+    const unitLookup = await chat(other, { question: followUp, documentId: report.id });
+    assert.equal(unitLookup.status, 200);
+    assert.equal((await unitLookup.json()).segments[0].text, '42 kg/h');
+
+    const geminiLookup = createChatService(runtime, { gemini: {
+      interpret: async (_question, _previous, _selected, answers) => {
+        assert.deepEqual(answers, ['Powder Mixer is listed in the equipment report.']);
+        return followUp;
+      },
+      answer: () => assert.fail('A verified single-cell lookup does not need a Gemini draft'),
+    } });
+    const direct = await geminiLookup(other.id, {
+      question: followUp, documentId: report.id, answerMode: 'gemini',
+      previousAnswers: ['Powder Mixer is listed in the equipment report.'],
+    });
+    assert.equal(direct.answer.segments[0].text, '42 kg/h');
+    assert.equal(direct.answer.segments[0].citations[0].pageNumber, 35);
     const uncertain = await chat(other, { question: 'What is the pressure for Prototype D?', documentId: report.id });
     assert.equal((await uncertain.json()).status, 'not_found');
     const list = await (await api('documents', { headers: { Cookie: other.cookie } })).json();

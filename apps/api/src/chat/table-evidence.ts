@@ -3,14 +3,23 @@ import type { Evidence } from './chat.evidence.ts';
 import type { RetrievedChunk } from './chat.model.ts';
 
 export const explicitUnit = /\s*\(([%$€£µ°\p{L}][\p{L}\dµ°%/²³-]*)\)\s*$/u;
-const plainNumber = /^[+-]?\s*\d[\d.,]*$/;
+const plainNumber = /^(?:[<>≤≥]\s*)?[+−-]?\s*\d[\d.,]*$/;
+const fiscalYear = /\b(?:FY\s*)?(20\d{2})\s*[-–—/]\s*(?:20)?(\d{2})\b/gi;
+
+export function normalizeFiscalYears(text: string) {
+  return text.replace(fiscalYear, '$1 $2');
+}
 
 function phrase(text: string) {
-  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
+  return (normalizeFiscalYears(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
 }
 
 function containsPhrase(question: string, label: string) {
   return label.length > 0 && question.includes(` ${label} `);
+}
+
+export function normalizeTableQuestion(question: string) {
+  return question.replace(/\b(?:kilograms?|kgs?)\s*(?:per|\/)\s*(?:hours?|h)\b/gi, 'kg/h');
 }
 
 export function cellAnswer(value: string, unit?: string) {
@@ -18,23 +27,52 @@ export function cellAnswer(value: string, unit?: string) {
   return /^[$€£]$/.test(unit) ? unit + value : `${value} ${unit}`;
 }
 
+export function tableUnit(headers: string[], row: string[], index: number) {
+  const units = headers.findIndex((header) => /^(?:please specify )?units?(?: of measure(?:ment)?)?$/i.test(header));
+  const label = row[tableLabelIndex(headers)];
+  return headers[index].match(explicitUnit)?.[1] ??
+    (units >= 0 && units !== index && /\p{L}|%/u.test(row[units]) ? row[units] : undefined) ??
+    label.match(/\(in ([\p{L}]+)\)\s*$/iu)?.[1];
+}
+
+function tableLabelIndex(headers: string[]) {
+  return /^(?:s(?:r|erial)?\.?\s*no\.?|#)$/i.test(headers[0]) ? 1 : 0;
+}
+
+function matchingRowLabel(query: string, label: string) {
+  const shorter = label.replace(/\s*\([^()]*\)\s*$/, '');
+  const abbreviation = label.match(/\(([A-Z][A-Za-z0-9.]{1,10})\)\s*$/)?.[1];
+  return [label, shorter, abbreviation].filter((name) => name !== undefined)
+    .map(phrase).find((name) => containsPhrase(query, name));
+}
+
+export function tableRowMatches(question: string, headers: string[], row: string[]) {
+  return Boolean(matchingRowLabel(` ${phrase(question)} `, row[tableLabelIndex(headers)]));
+}
+
 export function selectTableEvidence(question: string, chunks: RetrievedChunk[]): Evidence[] {
-  const query = ` ${phrase(question)} `;
+  const query = ` ${phrase(normalizeTableQuestion(question))} `;
   const matches: { row: string; column: string; source: Evidence }[] = [];
   for (const { tableData, chunkId, documentId, title, versionId, versionNumber, pageNumber } of chunks) {
     if (!tableData) continue;
     const { headers, rows } = tableData;
+    const labelIndex = tableLabelIndex(headers);
     for (const row of rows) {
-      const rowName = phrase(row[0]);
-      if (!containsPhrase(query, rowName)) continue;
+      const rowName = matchingRowLabel(query, row[labelIndex]);
+      if (!rowName) continue;
       const queryOutsideRow = query.replace(` ${rowName} `, ' ');
-      for (let index = 1; index < headers.length; index++) {
+      for (let index = labelIndex + 1; index < headers.length; index++) {
         const label = headers[index];
         const column = phrase(label.replace(explicitUnit, ''));
-        if (!containsPhrase(queryOutsideRow, column) || !row[index]) continue;
-        const answer = normalizeQuote(cellAnswer(row[index], label.match(explicitUnit)?.[1]));
+        const year = label.match(fiscalYear);
+        const unit = tableUnit(headers, row, index);
+        const matchesColumn = containsPhrase(queryOutsideRow, column) ||
+          Boolean(year?.length === 1 && containsPhrase(queryOutsideRow, phrase(year[0]))) ||
+          Boolean(label.match(explicitUnit) && unit && containsPhrase(queryOutsideRow, phrase(unit)));
+        if (!matchesColumn || !row[index]) continue;
+        const answer = normalizeQuote(cellAnswer(row[index], unit));
         matches.push({
-          row: rowName,
+          row: phrase(row[labelIndex]),
           column,
           source: { chunkId, documentId, title, versionId, versionNumber, pageNumber,
             quote: normalizeQuote(row.join(' ')), terms: '',

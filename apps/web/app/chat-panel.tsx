@@ -16,6 +16,7 @@ interface ReadyDocument {
 interface Answer {
   status: 'answered' | 'partial' | 'not_found';
   reason?: 'insufficient_evidence' | 'possible_conflict' | 'invalid_evidence' | 'source_changed' | 'limited_coverage';
+  message?: string;
   segments: { text: string; citations: Citation[] }[];
 }
 
@@ -29,19 +30,25 @@ interface Exchange {
 
 const answerMessages: Record<NonNullable<Answer['reason']>, string> = {
   limited_coverage: 'I could only verify part of this PDF. The available excerpts may omit details.',
-  insufficient_evidence: 'I couldn’t find enough evidence in the selected documents to answer this question.',
+  insufficient_evidence: 'I couldn’t find that in your documents.',
   possible_conflict: 'The documents give conflicting information about this question.',
   invalid_evidence: 'I couldn’t verify an answer against the PDF text.',
   source_changed: 'A source changed while answering. Ask again to use the current documents.',
 };
 
 const requestErrors: Record<number, string> = {
-  400: 'Enter a question between 3 and 500 characters.',
+  400: 'Enter a message between 2 and 500 characters.',
   404: 'That document is no longer available. Refresh the list and try again.',
   429: 'Too many questions. Wait a minute and try again.',
   502: 'The answer service is temporarily unavailable. Try again shortly.',
   503: 'Document search is temporarily unavailable. Try again shortly.',
 };
+
+function hasCurrentSources(answer: Answer, documents: ReadyDocument[]) {
+  return answer.segments.every(({ citations }) => citations.every((citation) =>
+    documents.some(({ id, versionId }) => id === citation.documentId && versionId === citation.versionId),
+  ));
+}
 
 export function ChatPanel({ documents, onSessionExpired }: {
   documents: ReadyDocument[];
@@ -106,9 +113,9 @@ export function ChatPanel({ documents, onSessionExpired }: {
 
   async function ask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (request.current || !documents.length) return;
+    if (request.current) return;
     const prompt = question.trim();
-    if (prompt.length < 3) {
+    if (prompt.length < 2) {
       setError(requestErrors[400]);
       return;
     }
@@ -118,14 +125,19 @@ export function ChatPanel({ documents, onSessionExpired }: {
     setError('');
     setPending(true);
     try {
-      const previousQuestions = thread.filter((exchange) => exchange.documentId === selected?.id)
-        .slice(-2).map((exchange) => exchange.question);
+      const recent = thread.filter((exchange) =>
+        exchange.documentId === selected?.id && !exchange.answer.message && hasCurrentSources(exchange.answer, documents),
+      ).slice(-2);
+      const mode = answerLocally ? 'local' : answerMode;
+      const previousAnswers = mode === 'gemini'
+        ? recent.map(({ answer }) => answer.segments.map(({ text }) => text).join(' ').slice(0, 450))
+        : [];
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          question: prompt, documentId: selected?.id, previousQuestions,
-          answerMode: answerLocally ? 'local' : answerMode,
+          question: prompt, documentId: selected?.id, previousQuestions: recent.map((exchange) => exchange.question),
+          ...(previousAnswers.some(Boolean) && { previousAnswers }), answerMode: mode,
         }),
         signal: controller.signal,
       });
@@ -181,7 +193,7 @@ export function ChatPanel({ documents, onSessionExpired }: {
               <li key={exchange.id} className="space-y-3">
                 <div className="ml-auto w-fit max-w-[92%] rounded-2xl rounded-tr-sm bg-wash px-4 py-3 sm:max-w-[85%]">
                   <p className="whitespace-pre-wrap break-words text-sm font-semibold">{exchange.question}</p>
-                  <p className="mt-1 break-words text-xs text-muted">{exchange.scope}</p>
+                  {exchange.documentId && <p className="mt-1 break-words text-xs text-muted">{exchange.scope}</p>}
                 </div>
                 <div className="rounded-2xl rounded-tl-sm border border-line bg-white p-4">
                   <AnswerContent answer={exchange.answer} documents={documents} onSessionExpired={onSessionExpired} />
@@ -191,12 +203,12 @@ export function ChatPanel({ documents, onSessionExpired }: {
           </ol>
         ) : !pending && (
           <p className="mx-auto max-w-xs py-10 text-center text-sm leading-relaxed text-muted">
-            {documents.length ? 'Ask about a specific detail in your PDFs. Answers include a quote and its source page.' :
-              'Questions are available when a PDF is Ready.'}
+            {documents.length ? 'Ask a question or follow up on an answer.' :
+              'Upload a PDF to start asking about it.'}
           </p>
         )}
         <p className={pending ? 'mt-3 text-sm text-muted' : 'sr-only'} role="status">
-          {pending ? 'Searching your documents…' : thread.length ? 'Answer received.' : ''}
+          {pending ? 'Thinking…' : thread.length ? 'Answer received.' : ''}
         </p>
       </div>
 
@@ -205,7 +217,12 @@ export function ChatPanel({ documents, onSessionExpired }: {
           Question
           <textarea className="field resize-y" value={question}
             onChange={(event) => setQuestion(event.target.value)} placeholder="What would you like to know?"
-            required minLength={3} maxLength={500} rows={2} disabled={pending || !documents.length} />
+            required minLength={2} maxLength={500} rows={2} disabled={pending}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }} />
         </label>
         {error && <p className="text-sm text-red-800" role="alert">{error}</p>}
         {answerMode !== 'local' && (
@@ -216,12 +233,12 @@ export function ChatPanel({ documents, onSessionExpired }: {
               Answer locally
             </label>
             {!answerLocally && (answerMode === 'gemini' ? (
-              <p>Gemini receives your question, recent questions, and PDF excerpts. For a small PDF, this may include all indexed text.</p>
+              <p>Gemini receives your question, recent chat context, and PDF excerpts. For a small PDF, this may include all indexed text.</p>
             ) : <p>Ollama receives your question and selected PDF excerpts.</p>)}
           </div>
         )}
         <div className="flex justify-end">
-          <button className="primary-button" disabled={pending || !documents.length}>Ask question</button>
+          <button className="primary-button" disabled={pending}>Send</button>
         </div>
       </form>
     </section>
@@ -233,15 +250,18 @@ function AnswerContent({ answer, documents, onSessionExpired }: {
   documents: ReadyDocument[];
   onSessionExpired: () => void;
 }) {
-  const current = answer.segments.every((segment) => segment.citations.every((citation) =>
-    documents.some((document) => document.id === citation.documentId && document.versionId === citation.versionId)));
-
-  if (!current) {
+  if (answer.message) return <p className="text-sm leading-relaxed">{answer.message}</p>;
+  if (!hasCurrentSources(answer, documents)) {
     return <p className="text-sm text-slate-700">A cited PDF was updated. Ask again to use the current version.</p>;
   }
   if (answer.status === 'not_found') {
-    return <p className="text-sm text-slate-700">{answerMessages[answer.reason ?? 'insufficient_evidence']}</p>;
+    return <p className="text-sm text-slate-700">{documents.length ? answerMessages[answer.reason ?? 'insufficient_evidence'] :
+      'Upload a PDF and wait for it to finish indexing, then ask me about it.'}</p>;
   }
+
+  const citations = [...new Map(answer.segments.flatMap(({ citations }) =>
+    citations.map((citation) => [JSON.stringify([citation.url, citation.pageNumber, citation.quote]), citation] as const),
+  ))];
 
   return (
     <div className="space-y-4">
@@ -249,17 +269,18 @@ function AnswerContent({ answer, documents, onSessionExpired }: {
         <p className="rounded-lg bg-amber-50 p-2.5 text-sm text-amber-900">Partial answer. {answer.reason && answerMessages[answer.reason]}</p>
       )}
       {answer.segments.map((segment, index) => (
-        <div key={index} className="space-y-2">
-          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{segment.text}</p>
-          <ul className="space-y-2" aria-label="Sources">
-            {segment.citations.map((citation, sourceIndex) => (
-              <li key={sourceIndex}>
-                <CitationPreview citation={citation} onSessionExpired={onSessionExpired} />
-              </li>
-            ))}
-          </ul>
-        </div>
+        <p key={index} className="whitespace-pre-wrap break-words text-sm leading-relaxed">{segment.text}</p>
       ))}
+      <details className="text-sm">
+        <summary className="cursor-pointer font-medium text-leaf">Sources</summary>
+        <ul className="mt-2 space-y-2" aria-label="Sources">
+          {citations.map(([key, citation]) => (
+            <li key={key}>
+              <CitationPreview citation={citation} onSessionExpired={onSessionExpired} />
+            </li>
+          ))}
+        </ul>
+      </details>
     </div>
   );
 }
